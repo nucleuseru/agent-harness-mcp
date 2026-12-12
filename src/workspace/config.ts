@@ -6,6 +6,7 @@ import { VerifyCommandSchema } from "./verify-runner";
 export const DEFAULT_CHECKPOINT_MAX_FILES = 5_000;
 export const DEFAULT_CHECKPOINT_MAX_BYTES = 500 * 1024 * 1024;
 export const DEFAULT_TASK_ANCHOR_CADENCE = 8;
+export const DEFAULT_LSP_POST_EDIT_TIMEOUT_MS = 800;
 
 const OptionalStringArray = Schema.String.pipe(Schema.Array, Schema.optional);
 
@@ -47,8 +48,12 @@ const LspServerConfigSchema = Schema.Struct({
   extensions: OptionalStringArray,
 });
 
+export type LspServerConfig = typeof LspServerConfigSchema.Type;
+
 const LspConfigSchema = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
+  oxlint: Schema.optional(Schema.Boolean),
+  postEditTimeoutMs: Schema.optional(Schema.Number),
   servers: Schema.optional(Schema.Record(Schema.String, LspServerConfigSchema)),
 });
 
@@ -90,6 +95,10 @@ export interface ResolvedHarnessConfig {
   readonly checkpointsEnabled: boolean;
   readonly checkpointsMaxFiles: number;
   readonly checkpointsMaxBytes: number;
+  readonly lspEnabled: boolean;
+  readonly lspOxlint: boolean;
+  readonly lspPostEditTimeoutMs: number;
+  readonly lspServers: Readonly<Record<string, LspServerConfig>>;
   readonly contextExtraFiles: ReadonlyArray<string>;
 }
 
@@ -126,6 +135,13 @@ export const resolveHarnessConfig = (params: {
     checkpointsEnabled: raw.checkpoints?.enabled ?? true,
     checkpointsMaxFiles: clampPositiveInt(raw.checkpoints?.maxFiles, DEFAULT_CHECKPOINT_MAX_FILES),
     checkpointsMaxBytes: clampPositiveInt(raw.checkpoints?.maxBytes, DEFAULT_CHECKPOINT_MAX_BYTES),
+    lspEnabled: raw.lsp?.enabled ?? true,
+    lspOxlint: raw.lsp?.oxlint ?? true,
+    lspPostEditTimeoutMs: clampPositiveInt(
+      raw.lsp?.postEditTimeoutMs,
+      DEFAULT_LSP_POST_EDIT_TIMEOUT_MS,
+    ),
+    lspServers: raw.lsp?.servers ?? {},
     contextExtraFiles: raw.context?.extraFiles ?? [],
   };
 };

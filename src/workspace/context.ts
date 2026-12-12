@@ -234,8 +234,8 @@ export const formatWorkspaceInstructions = (params: {
 }): string => {
   const { cwd, readOnly, snapshot } = params;
   const modeNote = readOnly
-    ? "Running in READ-ONLY mode: read, read_many, grep, find, ls, git_inspect, and workspace_info (snapshot) are available."
-    : "Running in READ-WRITE mode: read, read_many, grep, find, ls, git_inspect, workspace_info, workspace_checkpoint, write, edit, multi_edit, move_file, delete_file, verify, bash, process_start, process_read, process_write, process_list, and process_stop are available.";
+    ? "Running in READ-ONLY mode: read, read_many, grep, find, ls, git_inspect, code_intel, and workspace_info (snapshot) are available."
+    : "Running in READ-WRITE mode: read, read_many, grep, find, ls, git_inspect, code_intel, workspace_info, workspace_checkpoint, write, edit, multi_edit, move_file, delete_file, verify, bash, process_start, process_read, process_write, process_list, and process_stop are available.";
 
   const sections: Array<string> = [
     `Local coding agent harness scoped to workspace: ${cwd}.`,

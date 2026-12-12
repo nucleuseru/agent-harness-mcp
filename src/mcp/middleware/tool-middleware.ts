@@ -8,6 +8,7 @@ import {
   Option,
   Path,
   Result,
+  String as Str,
 } from "effect";
 
 import { WorkspaceConfig } from "../../workspace/config";
@@ -109,15 +110,28 @@ const collectNotices = Effect.fnUntraced(function* (params: {
     failed,
     rootRealPath: rt.rootRealPath,
   });
+  const scopeDrift = Option.isSome(anchor) && Str.includes("[Task scope]")(anchor.value);
   if (Option.isSome(anchor)) {
     notices.push(anchor.value);
   }
   return {
     loopLevel: verdict.level,
     breakMessage: undefined,
+    scopeDrift,
     notice: notices.length === 0 ? undefined : Arr.join(notices, "\n\n"),
   };
 });
+
+const FILE_MUTATION_TOOLS: ReadonlyArray<string> = [
+  "write",
+  "edit",
+  "multi_edit",
+  "move_file",
+  "delete_file",
+];
+
+const isPassingVerifyResult = (tool: string, failed: boolean, output: string): boolean =>
+  tool === "verify" && !failed && Str.startsWith("Verification PASS")(output);
 
 const handleFailureOutcome = Effect.fnUntraced(function* (params: {
   readonly rt: MiddlewareRuntime;
@@ -142,6 +156,9 @@ const handleFailureOutcome = Effect.fnUntraced(function* (params: {
     isError: true,
     loopLevel: post.loopLevel,
     sessionPrefix,
+    mutated: false,
+    scopeDrift: post.scopeDrift,
+    passedVerify: false,
   });
   return yield* ToolExecutionError.make({ tool, message: finalMsg });
 });
@@ -186,6 +203,9 @@ const makeWrap =
         isError: post.breakMessage !== undefined,
         loopLevel: post.loopLevel,
         sessionPrefix,
+        mutated: post.breakMessage === undefined && Arr.contains(FILE_MUTATION_TOOLS, tool),
+        scopeDrift: post.scopeDrift,
+        passedVerify: isPassingVerifyResult(tool, post.breakMessage !== undefined, fingerprintText),
       });
       if (post.breakMessage !== undefined) {
         return yield* ToolExecutionError.make({ tool, message: post.breakMessage });

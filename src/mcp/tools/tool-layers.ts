@@ -1,6 +1,7 @@
 import { Layer } from "effect";
 
 import { ShadowCheckpoint } from "../../git/shadow-checkpoint";
+import { LspManager } from "../../lsp/manager";
 import { ProcessManager } from "../../process/manager";
 import { FileFingerprints } from "../../workspace/file-fingerprints";
 import { CommandSandbox } from "../../workspace/sandbox";
@@ -14,6 +15,7 @@ export const ReadOnlyToolDepsLayer = Layer.mergeAll(
   ToolMiddleware.layer,
   FileFingerprints.layer,
   TaskStore.layer,
+  LspManager.layer,
 );
 
 /** @stability unstable */
@@ -23,4 +25,5 @@ export const CodingToolDepsLayer = Layer.mergeAll(
   SandboxAndProcessLayer,
   ShadowCheckpoint.layer,
   TaskStore.layer,
+  LspManager.layer,
 );

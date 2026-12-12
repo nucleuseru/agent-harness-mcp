@@ -1,6 +1,7 @@
 import { Array as Arr, Effect, type FileSystem, Option, type Path, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
+import { saveEvidenceArtifact } from "./artifacts";
 import { HarnessConfigFromString } from "./config";
 import type { WorkspaceGuard } from "./confinement";
 import { detectPackageManager } from "./context";
@@ -34,6 +35,7 @@ export interface VerifyOptions {
   readonly timeoutSeconds?: number | undefined;
   readonly includePassingOutput?: boolean | undefined;
   readonly affected?: boolean | undefined;
+  readonly saveArtifact?: boolean | string | undefined;
 }
 
 const readContainedJson = <A>(
@@ -169,6 +171,28 @@ const selectChecks = (
   return Effect.succeed(detectedChecks);
 };
 
+const maybeSaveVerifyArtifact = Effect.fnUntraced(function* (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly pathService: Path.Path;
+  readonly guard: WorkspaceGuard["Service"];
+  readonly report: string;
+  readonly saveArtifact: boolean | string | undefined;
+}): Effect.fn.Return<string, VerifyError> {
+  if (params.saveArtifact === undefined || params.saveArtifact === false) {
+    return params.report;
+  }
+  const artifactPath = yield* saveEvidenceArtifact({
+    fs: params.fs,
+    pathService: params.pathService,
+    guard: params.guard,
+    kind: "verify",
+    extension: "md",
+    content: `${params.report}\n`,
+    name: typeof params.saveArtifact === "string" ? params.saveArtifact : undefined,
+  }).pipe(Effect.mapError((error) => VerifyError.make({ message: error.message })));
+  return `${params.report}\n\nArtifact saved: ${artifactPath}`;
+});
+
 /** @stability unstable */
 export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(function* (params: {
   readonly fs: FileSystem.FileSystem;
@@ -202,11 +226,18 @@ export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(functio
     envAllowlist,
   });
 
-  return yield* formatVerifyReport({
+  const report = yield* formatVerifyReport({
     fs,
     pathService,
     cwd: guard.rootRealPath,
     results,
     includePassingOutput: options.includePassingOutput ?? false,
+  });
+  return yield* maybeSaveVerifyArtifact({
+    fs,
+    pathService,
+    guard,
+    report,
+    saveArtifact: options.saveArtifact,
   });
 });

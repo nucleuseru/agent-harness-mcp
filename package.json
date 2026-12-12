@@ -8,6 +8,7 @@
     "start": "tsx src/index.ts",
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outdir=dist --sourcemap",
     "test": "vitest run",
+    "eval": "tsx eval/cli.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",

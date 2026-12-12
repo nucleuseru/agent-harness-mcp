@@ -4,6 +4,8 @@ import { Tool, Toolkit } from "effect/ai";
 import { VerifyCommandSchema } from "../../workspace/verify";
 import { ToolExecutionError } from "./read-definitions";
 
+export type { ToolExecutionError };
+
 export const WriteParams = Schema.Struct({
   path: Schema.String.annotate({
     description: "Path to the file to create or overwrite (inside workspace root)",
@@ -114,6 +116,12 @@ export const VerifyParams = Schema.Struct({
     Schema.Boolean.annotate({
       description:
         "Run Vitest-backed test checks in --changed mode for modified files only (defaults to false)",
+    }),
+  ),
+  saveArtifact: Schema.optional(
+    Schema.Union([Schema.Boolean, Schema.String]).annotate({
+      description:
+        "Save the full verification report under .harness/artifacts/ (pass true or a custom artifact name) for 0-token task/progress linking",
     }),
   ),
 });

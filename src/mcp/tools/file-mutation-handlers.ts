@@ -1,18 +1,19 @@
 import { createEditTool, createWriteTool } from "@earendil-works/pi-coding-agent";
-import { Effect, type FileSystem, Option, type Path } from "effect";
+import { Array as Arr, Effect, type FileSystem, Option, type Path } from "effect";
 
 import { applyAtomicMultiEdit } from "../../fs/multi-edit";
 import type { ShadowCheckpointService } from "../../git/shadow-checkpoint";
+import type { EditDiagnosticInput, LspDiagnostic, LspManagerService } from "../../lsp/manager";
 import type { WorkspaceGuard } from "../../workspace/confinement";
 import type { FileFingerprints } from "../../workspace/file-fingerprints";
 import type { ToolMiddleware } from "../middleware/tool-middleware";
 import { type ExecutableAgentTool, executeAgentTool } from "./agent-tool-adapter";
-import { mapToolError } from "./read-definitions";
 import type {
   DeleteFileParams,
   EditParams,
   MoveFileParams,
   MultiEditParams,
+  ToolExecutionError,
   WriteParams,
 } from "./write-definitions";
 
@@ -23,6 +24,8 @@ interface MutationDeps {
   readonly middleware: ToolMiddleware["Service"];
   readonly fingerprints: FileFingerprints["Service"];
   readonly checkpoints: Option.Option<ShadowCheckpointService>;
+  readonly lsp: Option.Option<LspManagerService>;
+  readonly mapError: (tool: string) => (error: { readonly message: string }) => ToolExecutionError;
 }
 
 const maybeAutoCheckpoint = (
@@ -33,19 +36,69 @@ const maybeAutoCheckpoint = (
     ? checkpoints.value.autoCheckpoint(reason).pipe(Effect.asVoid)
     : Effect.void;
 
+const capturePreEditSnapshot = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  lsp: Option.Option<LspManagerService>,
+  safePaths: ReadonlyArray<string>,
+) {
+  const prevTexts = yield* Effect.forEach(
+    safePaths,
+    (safePath) =>
+      fs.readFileString(safePath, "utf8").pipe(
+        Effect.option,
+        Effect.map((opt) => [safePath, opt] as const),
+      ),
+    { concurrency: 4 },
+  );
+  const preOxlint = Option.isSome(lsp)
+    ? yield* lsp.value.capturePreEditOxlint(safePaths)
+    : new Map<string, ReadonlyArray<LspDiagnostic>>();
+  return { prevMap: new Map(prevTexts), preOxlint };
+});
+
+const appendPostEditDiagnostics = Effect.fnUntraced(function* (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly lsp: Option.Option<LspManagerService>;
+  readonly safePaths: ReadonlyArray<string>;
+  readonly prevMap: ReadonlyMap<string, Option.Option<string>>;
+  readonly preOxlint: ReadonlyMap<string, ReadonlyArray<LspDiagnostic>>;
+  readonly baseText: string;
+}) {
+  if (Option.isNone(params.lsp) || params.safePaths.length === 0) {
+    return params.baseText;
+  }
+  const edits: Array<EditDiagnosticInput> = [];
+  for (const safePath of params.safePaths) {
+    const currentOpt = yield* params.fs.readFileString(safePath, "utf8").pipe(Effect.option);
+    if (Option.isNone(currentOpt)) {
+      continue;
+    }
+    const prevOpt = params.prevMap.get(safePath);
+    edits.push({
+      safePath,
+      previousText: prevOpt === undefined ? undefined : Option.getOrUndefined(prevOpt),
+      currentText: currentOpt.value,
+      preOxlint: params.preOxlint.get(safePath),
+    });
+  }
+  const diags = yield* params.lsp.value.afterEdit(edits);
+  return Option.isSome(diags) ? `${params.baseText}\n\n${diags.value}` : params.baseText;
+});
+
 const makePathMutationHandlers = ({
   guard,
   pathService,
   middleware: mw,
   fingerprints,
   checkpoints,
+  mapError,
 }: MutationDeps) => ({
   move_file: mw.text(
     "move_file",
     Effect.fn("McpTools.move_file")(function* (params: typeof MoveFileParams.Type) {
       const result = yield* guard
         .movePath(params.source, params.destination, { overwrite: params.overwrite ?? false })
-        .pipe(Effect.mapError(mapToolError("move_file")));
+        .pipe(Effect.mapError(mapError("move_file")));
       yield* fingerprints.forget(pathService.resolve(guard.rootRealPath, result.from));
       yield* fingerprints.record(pathService.resolve(guard.rootRealPath, result.to));
       return `Moved '${result.from}' to '${result.to}'.`;
@@ -57,7 +110,7 @@ const makePathMutationHandlers = ({
       yield* maybeAutoCheckpoint(checkpoints, `delete_file ${params.path}`);
       const deleted = yield* guard
         .removePath(params.path, { recursive: params.recursive ?? false })
-        .pipe(Effect.mapError(mapToolError("delete_file")));
+        .pipe(Effect.mapError(mapError("delete_file")));
       yield* fingerprints.forget(pathService.resolve(guard.rootRealPath, deleted));
       return `Deleted '${deleted}'.`;
     }),
@@ -67,27 +120,78 @@ const makePathMutationHandlers = ({
 const executeFreshWrite = <P extends Record<string, unknown> & { readonly path: string }>(input: {
   readonly toolName: string;
   readonly agentTool: ExecutableAgentTool<P>;
+  readonly fs: FileSystem.FileSystem;
   readonly guard: WorkspaceGuard["Service"];
   readonly fingerprints: FileFingerprints["Service"];
+  readonly lsp: Option.Option<LspManagerService>;
+  readonly mapError: MutationDeps["mapError"];
   readonly params: P;
   readonly allowMissingLeaf: boolean;
 }) =>
   Effect.gen(function* () {
-    const { toolName, agentTool, guard, fingerprints, params, allowMissingLeaf } = input;
+    const {
+      toolName,
+      agentTool,
+      fs,
+      guard,
+      fingerprints,
+      lsp,
+      mapError,
+      params,
+      allowMissingLeaf,
+    } = input;
     const safePath = yield* guard
       .resolveContainedPath(params.path, { allowMissingLeaf, intent: "write" })
-      .pipe(Effect.mapError(mapToolError(toolName)));
+      .pipe(Effect.mapError(mapError(toolName)));
     yield* fingerprints
       .assertFresh(safePath, params.path, { allowMissing: allowMissingLeaf })
-      .pipe(Effect.mapError(mapToolError(toolName)));
+      .pipe(Effect.mapError(mapError(toolName)));
+    const pre = yield* capturePreEditSnapshot(fs, lsp, [safePath]);
     const result = yield* executeAgentTool({ toolName, agentTool, guard, params });
     yield* fingerprints.record(safePath);
-    return result;
+    return yield* appendPostEditDiagnostics({
+      fs,
+      lsp,
+      safePaths: [safePath],
+      prevMap: pre.prevMap,
+      preOxlint: pre.preOxlint,
+      baseText: result,
+    });
   });
+
+const makeMultiEditHandler = (deps: MutationDeps) =>
+  deps.middleware.text(
+    "multi_edit",
+    Effect.fn("McpTools.multi_edit")(function* (params: typeof MultiEditParams.Type) {
+      yield* maybeAutoCheckpoint(deps.checkpoints, `multi_edit (${params.files.length} file(s))`);
+      const resolved = yield* Effect.forEach(
+        params.files,
+        (entry) => deps.guard.resolveContainedPath(entry.path).pipe(Effect.option),
+        { concurrency: 4 },
+      );
+      const safePaths = Arr.dedupe(Arr.getSomes(resolved));
+      const pre = yield* capturePreEditSnapshot(deps.fs, deps.lsp, safePaths);
+      const output = yield* applyAtomicMultiEdit({
+        fs: deps.fs,
+        pathService: deps.pathService,
+        guard: deps.guard,
+        files: params.files,
+        fingerprints: deps.fingerprints,
+      }).pipe(Effect.mapError(deps.mapError("multi_edit")));
+      return yield* appendPostEditDiagnostics({
+        fs: deps.fs,
+        lsp: deps.lsp,
+        safePaths,
+        prevMap: pre.prevMap,
+        preOxlint: pre.preOxlint,
+        baseText: output,
+      });
+    }),
+  );
 
 /** @stability unstable */
 export const makeFileMutationHandlers = (deps: MutationDeps) => {
-  const { guard, fs, pathService, middleware: mw, fingerprints } = deps;
+  const { fs, guard, middleware: mw, fingerprints, lsp, mapError } = deps;
   const writeTool = createWriteTool(guard.rootRealPath, { operations: guard.operations.write });
   const editTool = createEditTool(guard.rootRealPath, { operations: guard.operations.edit });
 
@@ -98,8 +202,11 @@ export const makeFileMutationHandlers = (deps: MutationDeps) => {
         return yield* executeFreshWrite({
           toolName: "write",
           agentTool: writeTool,
+          fs,
           guard,
           fingerprints,
+          lsp,
+          mapError,
           params,
           allowMissingLeaf: true,
         });
@@ -111,26 +218,17 @@ export const makeFileMutationHandlers = (deps: MutationDeps) => {
         return yield* executeFreshWrite({
           toolName: "edit",
           agentTool: editTool,
+          fs,
           guard,
           fingerprints,
+          lsp,
+          mapError,
           params,
           allowMissingLeaf: false,
         });
       }),
     ),
-    multi_edit: mw.text(
-      "multi_edit",
-      Effect.fn("McpTools.multi_edit")(function* (params: typeof MultiEditParams.Type) {
-        yield* maybeAutoCheckpoint(deps.checkpoints, `multi_edit (${params.files.length} file(s))`);
-        return yield* applyAtomicMultiEdit({
-          fs,
-          pathService,
-          guard,
-          files: params.files,
-          fingerprints,
-        }).pipe(Effect.mapError(mapToolError("multi_edit")));
-      }),
-    ),
+    multi_edit: makeMultiEditHandler(deps),
     ...makePathMutationHandlers(deps),
   };
 };

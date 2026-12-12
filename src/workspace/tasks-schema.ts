@@ -12,6 +12,7 @@ export const TaskItemSchema = Schema.Struct({
   title: Schema.String,
   status: TaskStatusSchema,
   verify: Schema.optional(Schema.String),
+  artifacts: Schema.String.pipe(Schema.Array, Schema.optional),
 });
 export type TaskItem = typeof TaskItemSchema.Type;
 
@@ -30,4 +31,5 @@ export interface TaskUpdateInput {
   readonly status?: TaskStatus | undefined;
   readonly title?: string | undefined;
   readonly verify?: string | undefined;
+  readonly artifacts?: ReadonlyArray<string> | undefined;
 }

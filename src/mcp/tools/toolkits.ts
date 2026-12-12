@@ -2,6 +2,7 @@ import { Layer } from "effect";
 import { Toolkit } from "effect/ai";
 
 import { toMcpContentBlocks } from "./agent-tool-adapter";
+import { CodeIntelToolkit, CodeIntelToolkitLayer } from "./code-intel-handlers";
 import { ProcessToolkit, ProcessToolkitLayer } from "./process-handlers";
 import {
   ReadOnlyToolkit as CoreReadOnlyToolkit,
@@ -20,12 +21,17 @@ import { WriteToolkit, WriteToolkitLayer } from "./write-handlers";
 export { toMcpContentBlocks, ToolExecutionError };
 
 /** @stability unstable */
-export const ReadOnlyToolkit = Toolkit.merge(CoreReadOnlyToolkit, ReadOnlyWorkspaceToolkit);
+export const ReadOnlyToolkit = Toolkit.merge(
+  CoreReadOnlyToolkit,
+  ReadOnlyWorkspaceToolkit,
+  CodeIntelToolkit,
+);
 
 /** @stability unstable */
 export const CodingToolkit = Toolkit.merge(
   CoreReadOnlyToolkit,
   CodingWorkspaceToolkit,
+  CodeIntelToolkit,
   WriteToolkit,
   ProcessToolkit,
 );
@@ -34,12 +40,14 @@ export const CodingToolkit = Toolkit.merge(
 export const ReadOnlyToolkitHandlersLayer = Layer.mergeAll(
   CoreReadOnlyToolkitLayer,
   ReadOnlyWorkspaceToolkitLayer,
+  CodeIntelToolkitLayer,
 );
 
 /** @stability unstable */
 export const CodingToolkitHandlersLayer = Layer.mergeAll(
   CoreReadOnlyToolkitLayer,
   CodingWorkspaceToolkitLayer,
+  CodeIntelToolkitLayer,
   WriteToolkitLayer,
   ProcessToolkitLayer,
 );

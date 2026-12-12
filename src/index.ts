@@ -46,7 +46,7 @@ const cli = Command.make(
     readOnly: Flag.Boolean("read-only").pipe(
       Flag.withAlias("r"),
       Flag.withDescription(
-        "Expose only read-only tools (read, read_many, grep, find, ls, git_inspect, workspace_info)",
+        "Expose only read-only tools (read, read_many, grep, find, ls, git_inspect, code_intel, workspace_info)",
       ),
       Flag.withDefault(false),
     ),

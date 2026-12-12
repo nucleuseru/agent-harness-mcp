@@ -1,8 +1,9 @@
-import { Effect, Option, Path, String as Str } from "effect";
+import { Effect, FileSystem, Option, Path, String as Str } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 
 import { runGitInspect } from "../../git/inspect";
 import { ShadowCheckpoint, type ShadowCheckpointService } from "../../git/shadow-checkpoint";
+import { saveEvidenceArtifact } from "../../workspace/artifacts";
 import { ToolMiddleware } from "../middleware/tool-middleware";
 import { mapToolError, ToolExecutionError } from "./read-definitions";
 import {
@@ -24,9 +25,15 @@ import {
 export { CodingWorkspaceToolkit, ReadOnlyWorkspaceToolkit };
 
 const handleCheckpointAction = Effect.fn("McpTools.workspace_checkpoint")(function* (
-  checkpoints: ShadowCheckpointService,
+  deps: {
+    readonly fs: FileSystem.FileSystem;
+    readonly pathService: Path.Path;
+    readonly guard: LiveSnapshotDeps["guard"];
+    readonly checkpoints: ShadowCheckpointService;
+  },
   params: typeof WorkspaceCheckpointParams.Type,
 ) {
+  const { fs, pathService, guard, checkpoints } = deps;
   const mapErr = mapToolError("workspace_checkpoint");
   if (params.action === "create") {
     const res = yield* checkpoints.create(params.label).pipe(Effect.mapError(mapErr));
@@ -37,7 +44,20 @@ const handleCheckpointAction = Effect.fn("McpTools.workspace_checkpoint")(functi
     return entries.length === 0 ? "No checkpoints recorded yet." : formatCheckpointList(entries);
   }
   if (params.action === "diff") {
-    return yield* checkpoints.diff(params.id).pipe(Effect.mapError(mapErr));
+    const diffText = yield* checkpoints.diff(params.id).pipe(Effect.mapError(mapErr));
+    if (params.saveArtifact === undefined || params.saveArtifact === false) {
+      return diffText;
+    }
+    const artifactPath = yield* saveEvidenceArtifact({
+      fs,
+      pathService,
+      guard,
+      kind: "diff",
+      extension: "patch",
+      content: `${diffText}\n`,
+      name: typeof params.saveArtifact === "string" ? params.saveArtifact : undefined,
+    }).pipe(Effect.mapError(mapErr));
+    return `${diffText}\n\nArtifact saved: ${artifactPath}`;
   }
   if (params.id === undefined || Str.trim(params.id).length === 0) {
     return yield* ToolExecutionError.make({
@@ -81,6 +101,7 @@ const handleWorkspaceMutation = Effect.fn("McpTools.workspace_info.mutate")(func
         status: params.status,
         title: params.title,
         verify: params.verify,
+        artifacts: params.artifacts,
       })
       .pipe(Effect.mapError(mapErr));
     return `Updated .harness/tasks.json:\n${formatTaskPlan(plan)}`;
@@ -91,7 +112,9 @@ const handleWorkspaceMutation = Effect.fn("McpTools.workspace_info.mutate")(func
       message: "workspace_info progress_append requires 'entry'",
     });
   }
-  const appended = yield* taskStore.appendProgress(params.entry).pipe(Effect.mapError(mapErr));
+  const appended = yield* taskStore
+    .appendProgress(params.entry, params.artifacts)
+    .pipe(Effect.mapError(mapErr));
   return `Appended to .harness/progress.md:\n${appended}`;
 });
 
@@ -115,10 +138,11 @@ const makeGitInspectHandler = (deps: {
 
 const loadWorkspaceHandlerDeps = Effect.gen(function* () {
   const snapshotDeps = yield* loadLiveSnapshotDeps;
+  const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const mw = yield* ToolMiddleware;
-  return { snapshotDeps, pathService, spawner, mw };
+  return { snapshotDeps, fs, pathService, spawner, mw };
 });
 
 /** @stability unstable */
@@ -142,7 +166,15 @@ export const CodingWorkspaceToolkitLayer = CodingWorkspaceToolkit.toLayer(
     return CodingWorkspaceToolkit.of({
       git_inspect: makeGitInspectHandler(deps),
       workspace_checkpoint: deps.mw.text("workspace_checkpoint", (params) =>
-        handleCheckpointAction(checkpoints, params),
+        handleCheckpointAction(
+          {
+            fs: deps.fs,
+            pathService: deps.pathService,
+            guard: deps.snapshotDeps.guard,
+            checkpoints,
+          },
+          params,
+        ),
       ),
       workspace_info: deps.mw.text("workspace_info", (params) =>
         params.action === "snapshot"

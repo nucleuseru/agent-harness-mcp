@@ -56,6 +56,12 @@ export const WorkspaceCheckpointParams = Schema.Struct({
       description: "Maximum checkpoints to return when action='list' (default 20)",
     }),
   ),
+  saveArtifact: Schema.optional(
+    Schema.Union([Schema.Boolean, Schema.String]).annotate({
+      description:
+        "When action='diff', save the diff under .harness/artifacts/ (pass true or a custom name)",
+    }),
+  ),
 });
 
 export const ReadOnlyWorkspaceInfoParams = Schema.Struct({
@@ -108,6 +114,12 @@ export const WorkspaceInfoParams = Schema.Struct({
     Schema.String.annotate({
       description:
         "Session handoff note to append to .harness/progress.md when action='progress_append'",
+    }),
+  ),
+  artifacts: Schema.optional(
+    Schema.Array(Schema.String).annotate({
+      description:
+        "Relative .harness/artifacts/... evidence paths to link on task_update or progress_append",
     }),
   ),
 });

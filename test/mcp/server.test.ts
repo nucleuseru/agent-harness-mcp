@@ -185,6 +185,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("MCP tool listing", (it
       const { workspaceDir } = yield* createServerWorkspace();
       const names = yield* listToolNames(workspaceDir, true);
       expect(names).toEqual([
+        "code_intel",
         "find",
         "git_inspect",
         "grep",
@@ -203,6 +204,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("MCP tool listing", (it
       const names = yield* listToolNames(workspaceDir, false);
       expect(names).toEqual([
         "bash",
+        "code_intel",
         "delete_file",
         "edit",
         "find",

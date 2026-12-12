@@ -14,6 +14,7 @@ import {
 import { SecureRandom } from "effect/crypto";
 
 import { formatUnknownError } from "../shared/errors";
+import { normalizeArtifactLinks } from "./artifacts";
 import { WorkspaceGuard } from "./confinement";
 import {
   type TaskItem,
@@ -53,7 +54,10 @@ export interface TaskStoreService {
   }) => Effect.Effect<TaskPlan, TaskStoreError>;
   readonly updateTask: (input: TaskUpdateInput) => Effect.Effect<TaskPlan, TaskStoreError>;
   readonly readProgressTail: (maxLines?: number) => Effect.Effect<Option.Option<string>>;
-  readonly appendProgress: (entry: string) => Effect.Effect<string, TaskStoreError>;
+  readonly appendProgress: (
+    entry: string,
+    artifacts?: ReadonlyArray<string>,
+  ) => Effect.Effect<string, TaskStoreError>;
 }
 
 const nowIsoString = Effect.map(DateTime.now, (now) => DateTime.formatIso(now));
@@ -173,17 +177,22 @@ const makeUpdateTask = (fs: FileSystem.FileSystem, pathService: Path.Path, rootR
     if (input.title !== undefined && Str.trim(input.title).length === 0) {
       return yield* TaskStoreError.make({ message: "Task title must not be empty" });
     }
+    const validatedArtifacts = yield* normalizeArtifactLinks(input.artifacts).pipe(
+      Effect.mapError((error) => TaskStoreError.make({ message: error.message })),
+    );
     const updatedAt = yield* nowIsoString;
     const updatedTasks = Arr.map(existing.value.tasks, (task): TaskItem => {
       if (task.id !== input.id) {
         return task;
       }
       const nextVerify = input.verify ?? task.verify;
+      const mergedArtifacts = Arr.dedupe([...(task.artifacts ?? []), ...validatedArtifacts]);
       return {
         id: task.id,
         title: input.title === undefined ? task.title : Str.trim(input.title),
         status: input.status ?? task.status,
         ...(nextVerify === undefined ? {} : { verify: nextVerify }),
+        ...(mergedArtifacts.length === 0 ? {} : { artifacts: mergedArtifacts }),
       };
     });
     return yield* persistPlan({
@@ -222,13 +231,19 @@ const makeAppendProgress = (
 ) =>
   Effect.fn("TaskStore.appendProgress")(function* (
     entry: string,
+    artifacts?: ReadonlyArray<string>,
   ): Effect.fn.Return<string, TaskStoreError> {
     const trimmed = Str.trim(entry);
     if (trimmed.length === 0) {
       return yield* TaskStoreError.make({ message: "Progress entry must not be empty" });
     }
+    const validatedArtifacts = yield* normalizeArtifactLinks(artifacts).pipe(
+      Effect.mapError((error) => TaskStoreError.make({ message: error.message })),
+    );
     const timestamp = yield* nowIsoString;
-    const line = `- [${timestamp}] ${Str.replaceAll(/\r?\n/gu, " ")(trimmed)}\n`;
+    const artifactSuffix =
+      validatedArtifacts.length === 0 ? "" : ` [artifacts: ${Arr.join(validatedArtifacts, ", ")}]`;
+    const line = `- [${timestamp}] ${Str.replaceAll(/\r?\n/gu, " ")(trimmed)}${artifactSuffix}\n`;
     const fullPath = pathService.join(rootRealPath, PROGRESS_RELATIVE_PATH);
     const dir = pathService.dirname(fullPath);
 
