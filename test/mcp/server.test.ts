@@ -82,6 +82,70 @@ layer(NodeServices.layer, { excludeTestServices: true })("MCP /health and origin
   );
 });
 
+layer(NodeServices.layer, { excludeTestServices: true })("MCP requireOrigin policy", (it) => {
+  it.effect("allows GET /health without Origin and rejects MCP calls missing Origin", () =>
+    Effect.gen(function* () {
+      const { workspaceDir } = yield* createServerWorkspace();
+      const app = yield* acquireTestApp(
+        makeConfig({ cwd: workspaceDir, readOnly: true, requireOrigin: true }),
+      );
+
+      const health = yield* Effect.promise(() =>
+        app.handler(new Request("http://localhost/health")),
+      );
+      expect(health.status).toBe(200);
+
+      const missingOrigin = yield* Effect.promise(() =>
+        app.handler(
+          new Request("http://localhost/mcp", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}',
+          }),
+        ),
+      );
+      expect(missingOrigin.status).toBe(403);
+
+      const validOrigin = yield* initializeSession({
+        handler: app.handler,
+        origin: "https://gemini.google.com",
+      });
+      expect(validOrigin.response.status).toBe(200);
+    }),
+  );
+});
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "MCP v2026_07_28 subscription policy",
+  (it) => {
+    it.effect("disables v2026_07_28 subscriptions/listen when allowSubscriptions is false", () =>
+      Effect.gen(function* () {
+        const { workspaceDir } = yield* createServerWorkspace();
+        const app = yield* acquireTestApp(makeConfig({ cwd: workspaceDir, readOnly: true }));
+
+        const { json } = yield* postMcp({
+          handler: app.handler,
+          body: {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "subscriptions/listen",
+            params: {
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+              },
+              notifications: { toolsListChanged: true },
+            },
+          },
+          protocolVersion: "2026-07-28",
+          mcpMethod: "subscriptions/listen",
+        });
+        expect(json.error?.message).toContain("subscriptions/listen");
+      }),
+    );
+  },
+);
+
 layer(NodeServices.layer, { excludeTestServices: true })("MCP tool listing", (it) => {
   it.effect("lists only read-only tools when readOnly=true", () =>
     Effect.gen(function* () {

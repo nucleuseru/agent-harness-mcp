@@ -1,4 +1,12 @@
-import { Array as Arr, Effect, type FileSystem, Option, Order, type Path } from "effect";
+import {
+  Array as Arr,
+  Effect,
+  type FileSystem,
+  Option,
+  Order,
+  type Path,
+  type Semaphore,
+} from "effect";
 
 import type { WorkspaceGuard } from "../workspace/confinement";
 import { clampMs, ProcessManagerError, type StartProcessOptions } from "./format";
@@ -11,6 +19,7 @@ const SHUTDOWN_GRACE_MS = 2_000;
 
 export interface ProcessRegistry {
   readonly map: Map<string, ManagedProcessHandle>;
+  readonly startSemaphore: Semaphore.Semaphore;
   nextId: number;
 }
 
@@ -77,6 +86,7 @@ export const pruneExitedProcesses = Effect.fnUntraced(function* (
     const oldest = exited.shift();
     if (oldest !== undefined) {
       processes.delete(oldest.handle.id);
+      yield* oldest.handle.closeScope;
     }
   }
 });

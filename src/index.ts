@@ -36,7 +36,9 @@ const cli = Command.make(
       Flag.withDefault("127.0.0.1"),
     ),
     path: Flag.String("path").pipe(
-      Flag.withDescription("Streamable HTTP MCP endpoint path (defaults to /)"),
+      Flag.withDescription(
+        "Streamable HTTP MCP endpoint path (defaults to /; use a high-entropy path like /mcp-<32-hex> for tunnels)",
+      ),
       Flag.withSchema(McpPathSchema),
       Flag.withDefault("/"),
     ),
@@ -51,6 +53,12 @@ const cli = Command.make(
       ),
       Flag.atLeast(0),
     ),
+    requireOrigin: Flag.Boolean("require-origin").pipe(
+      Flag.withDescription(
+        "Reject HTTP requests without an Origin header (recommended for tunnels)",
+      ),
+      Flag.withDefault(false),
+    ),
   },
   Effect.fn("cli.run")(function* (args) {
     const pathService = yield* Path.Path;
@@ -62,6 +70,7 @@ const cli = Command.make(
       readOnly: args.readOnly,
       allowedOrigins:
         args.allowedOrigins.length > 0 ? args.allowedOrigins : DEFAULT_ALLOWED_ORIGINS,
+      requireOrigin: args.requireOrigin,
     };
 
     yield* Effect.logInfo(

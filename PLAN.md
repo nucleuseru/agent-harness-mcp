@@ -21,24 +21,25 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
 
 ---
 
-## 2. Current Baseline (Phases 1 & 2 — Complete)
+## 2. Current Baseline (Phases 1, 2 & 2.5 — Complete)
 
-**Shipped:** 17 MCP tools (5 read-only, 12 read-write), 4 test suites (**24/24 tests passing**), zero `tsc`/`oxlint`/`oxfmt` warnings, clean `dist/index.js` bundle.
+**Shipped:** 17 MCP tools (5 read-only, 12 read-write), 9 test suites (**50/50 tests passing**), zero `tsc`/`oxlint`/`oxfmt` warnings, clean `dist/index.js` bundle.
 
 ### Repo Layout
 
-- `src/index.ts` — CLI entry point (`effect/cli`: `--cwd`, `--host`, `--port`, `--path`, `--read-only`, `--allowed-origin`) resolving `cwd` via `Path.Path`.
-- `src/shared/errors.ts` — Leaf error types and helpers (`WorkspacePathError`, `formatUnknownError`) with zero domain imports.
-- `src/fs/` — Pure filesystem operations with zero imports from `src/workspace/`: `ops.ts` (symlink-safe ancestor path resolution & `find` pattern validation), `mutation-ops.ts` (safe move/delete), `multi-edit.ts` (two-phase atomic multi-file editor with byte rollback, BOM/CRLF preservation, and unified diffs).
-- `src/process/` — `ProcessManager` domain (`buffer.ts`, `format.ts`, `handle.ts`, `manager.ts`, `registry.ts`): `Layer.effect` + scoped finalizer teardown, `SubscriptionRef<ProcessSnapshot>` state/waiters, UTF-8 ring buffer, monotonic cursors, `readyPattern`, and stdin streaming.
-- `src/workspace/` — Workspace policy, context & verification: `confinement.ts` (`WorkspaceGuard` service with `Effect.runPromiseWith` context-preserving bridge), `context.ts` & `skills.ts` (workspace snapshot & `.agents/skills`/`.claude/skills` index injected into MCP `instructions`), `verify.ts` (single-call verification runner timed via `Effect.timed`).
-- `src/mcp/server.ts` — `McpServer.layerHttp` (`v2025_11_25`, `v2025_06_18`, `v2025_03_26`, `v2026_07_28`), dynamic `initialize` instructions via `Layer.unwrap`, `/health` route, and tuned Node HTTP server timeouts.
-- `src/mcp/tools/` — Thin MCP protocol layer: `toolkits.ts` (`ReadOnlyToolkit`, `CodingToolkit`, and their layers), `agent-tool-adapter.ts` (`Schema.Uint8ArrayFromBase64` multimodal decoding & execution wrapper), `read-{definitions,handlers}.ts` (`read`, `read_many`, `grep`, `find`, `ls`), `write-{definitions,handlers}.ts` (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`, `verify`, `bash`), `process-{definitions,handlers}.ts` (`process_start`, `process_read`, `process_write`, `process_list`, `process_stop`).
-- `test/` — `helpers/mcp-test-client.ts`, `mcp/server.test.ts`, `mcp/tools.test.ts`, `process/process-manager.test.ts`, `workspace/confinement.test.ts` (`@effect/vitest`, scoped temp dirs, 24 tests passing).
+- `src/index.ts` — CLI entry point (`effect/cli`: `--cwd`, `--host`, `--port`, `--path`, `--read-only`, `--allowed-origin`, `--require-origin`) resolving `cwd` via `Path.Path`.
+- `src/shared/` — Leaf error types and utilities (`ansi.ts`, `errors.ts`) with zero domain imports.
+- `src/fs/` — Pure filesystem operations with zero imports from `src/workspace/`: `ops.ts` (symlink-safe ancestor path resolution & `find` pattern validation), `mutation-ops.ts` (safe move/delete with protected-subtree checks), `protected-paths.ts` (`.git/hooks`, `.git/config`, `.harness/config.json`, `.env*`, `*.pem`/`*.key` guards), `multi-edit.ts` & `edit-matching.ts` (two-phase atomic multi-file editor with exact + whitespace-trimmed matching, byte rollback, BOM/CRLF preservation, and unified diffs).
+- `src/process/` — `ProcessManager` domain (`buffer.ts`, `format.ts`, `handle.ts`, `manager.ts`, `registry.ts`): `Layer.effect` + scoped finalizer teardown, `SubscriptionRef<ProcessSnapshot>` state/waiters, indexed UTF-8 ring buffer with pending-line buffering + ANSI/CR normalization, monotonic cursors, `readyPattern`, `Effect.Semaphore(1)` capacity gating, and stdin streaming (`closeStdin`).
+- `src/workspace/` — Workspace policy, execution, context & verification: `confinement.ts` (`WorkspaceGuard` service with `Effect.runPromiseWith` context-preserving bridge), `bash.ts` (Effect `ChildProcessSpawner`-backed lossless shell execution with scrubbed env and timeout), `verify.ts` & `verify-runner.ts` (parallel read-only batch verification timed via `Effect.timed`, `affected` mode, ANSI stripping, and 12 KB per-check spill), `env-scrub.ts` (child env scrubbing & outbound secret redaction), `file-fingerprints.ts` (`(mtimeMs, size)` staleness tracking), `output-spill.ts` (lossless `.harness/outputs/` spill with auto-pruning), `context.ts` & `skills.ts` (workspace snapshot & `.agents/skills`/`.claude/skills` index injected into MCP `instructions`).
+- `src/mcp/server.ts` — `McpServer.layerHttp` (`v2025_11_25`, `v2025_06_18`, `v2025_03_26`, `v2026_07_28`, `allowSubscriptions: false`), dynamic `initialize` instructions via `Layer.unwrap`, `/health` route (exempt from `--require-origin`), and tuned Node HTTP server timeouts.
+- `src/mcp/middleware/` — `tool-middleware.ts` (single-pass ANSI strip, secret redaction, strategy-aware output caps & spill) and `loop-guard.ts` (pre-execution circuit breaker + post-execution nudge/break and `..`-normalized edit streak tracking).
+- `src/mcp/tools/` — Thin MCP protocol layer: `toolkits.ts` (`ReadOnlyToolkit`, `CodingToolkit`, and their layers), `agent-tool-adapter.ts` (`Schema.Uint8ArrayFromBase64` multimodal decoding & structural single-text-block coalescing), `read-{definitions,handlers}.ts` (`read`, `read_many`, `grep`, `find`, `ls`), `write-{definitions,handlers}.ts`, `file-mutation-handlers.ts`, `execution-handlers.ts` (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`, `verify`, `bash`), `process-{definitions,handlers}.ts` (`process_start`, `process_read`, `process_write`, `process_list`, `process_stop`).
+- `test/` — `helpers/mcp-test-client.ts`, `mcp/{server,tools,middleware,phase25-upgrades,phase25-hardening,phase25-spill}.test.ts`, `process/process-manager.test.ts`, `workspace/{confinement,security-and-spill}.test.ts` (`@effect/vitest`, scoped temp dirs, 50 tests passing).
 
 ---
 
-## 3. Phase 2.5: Reliability Fixes, MCP Middleware Spine & Shell Hardening
+## 3. Phase 2.5: Reliability Fixes, MCP Middleware Spine & Shell Hardening (Complete)
 
 **Goal:** Eliminate defects found in the Phase 1–2 code audit, establish a single MCP-boundary middleware layer inherited by all existing and future tools, and close the unsandboxed-shell security asymmetry before expanding the tool surface. **(Adds 0 new tools; total remains 17.)**
 
@@ -179,7 +180,7 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
 | Stage                                   | Added Tools                                                                                                                                                 | Cumulative Count |
 | :-------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------: |
 | **Phases 1–2 (Shipped)**                | 5 read (`read`, `read_many`, `grep`, `find`, `ls`) + 5 write (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`) + `verify`, `bash` + 5 `process_*` |      **17**      |
-| **Phase 2.5 (Middleware & Hardening)**  | 0 (upgrades existing tools in place)                                                                                                                        |      **17**      |
+| **Phase 2.5 (Shipped)**                 | 0 (upgrades existing tools in place with middleware, loop guard, spill, fingerprints, protected paths, lossless bash/verify)                                |      **17**      |
 | **Phase 3 (Playwright Browser)**        | `browser_open`, `browser_act`, `browser_snapshot`                                                                                                           |      **20**      |
 | **Phase 4 (Git, Checkpoints, Context)** | `git_inspect`, `workspace_checkpoint`, `workspace_info`                                                                                                     |      **23**      |
 | **Phase 5 (TS 7 LSP & Repo Map)**       | `code_intel`                                                                                                                                                |      **24**      |

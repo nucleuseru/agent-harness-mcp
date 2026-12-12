@@ -9,6 +9,11 @@ export class ToolExecutionError extends Schema.TaggedError<ToolExecutionError>()
   },
 ) {}
 
+export const mapToolError =
+  (tool: string) =>
+  (error: { readonly message: string }): ToolExecutionError =>
+    ToolExecutionError.make({ tool, message: error.message });
+
 export const TextBlockSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,

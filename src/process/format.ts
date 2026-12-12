@@ -81,6 +81,7 @@ export interface WriteProcessOptions {
   readonly id: string;
   readonly input: string;
   readonly appendNewline?: boolean | undefined;
+  readonly closeStdin?: boolean | undefined;
   readonly waitMs?: number | undefined;
 }
 
@@ -91,6 +92,7 @@ export interface WriteProcessResult {
   readonly exitCode: number | null;
   readonly signal: string | null;
   readonly bytesWritten: number;
+  readonly stdinClosed: boolean;
   readonly nextCursor: number;
   readonly output: string;
 }
@@ -189,8 +191,9 @@ export const formatReadResult = (result: ReadProcessResult): string => {
 
 export const formatWriteResult = (result: WriteProcessResult): string => {
   const state = formatExitStatus(result.status, result.exitCode, result.signal);
+  const stdinNote = result.stdinClosed ? ", stdin: closed" : "";
   const lines = [
-    `Wrote ${result.bytesWritten} byte(s) to process ${result.id} (status: ${state}, nextCursor: ${result.nextCursor})`,
+    `Wrote ${result.bytesWritten} byte(s) to process ${result.id} (status: ${state}${stdinNote}, nextCursor: ${result.nextCursor})`,
   ];
   return appendOutputSection(lines, result.output);
 };

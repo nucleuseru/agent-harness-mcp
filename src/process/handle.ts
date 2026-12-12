@@ -14,11 +14,13 @@ import {
 } from "effect";
 import { ChildProcess, type ChildProcessSpawner } from "effect/process";
 
+import { scrubbedHostEnv } from "../workspace/env-scrub";
 import { formatOutputEntries, ProcessOutputBuffer, type ReadBufferOptions } from "./buffer";
 import { ProcessManagerError, type ProcessStatus, type StopSignal } from "./format";
 
 const STREAM_FLUSH_WAIT_MS = 100;
 const KILL_CONFIRM_WAIT_MS = 1_000;
+const DEFAULT_PROCESS_ENV = { PYTHONUNBUFFERED: "1", NO_COLOR: "1", FORCE_COLOR: "0" } as const;
 const utf8Encoder = new TextEncoder();
 
 export interface SpawnHandleInput {
@@ -36,7 +38,17 @@ export interface ProcessSnapshot {
   readonly exitedAt: number | undefined;
   readonly stdinClosed: boolean;
   readonly nextCursor: number;
+  readonly revision: number;
 }
+
+export interface WriteStdinOptions {
+  readonly closeStdin?: boolean | undefined;
+}
+
+type WaitUntilFn = (
+  predicate: (snapshot: ProcessSnapshot) => boolean,
+  timeoutMs: number,
+) => Effect.Effect<boolean>;
 
 export interface ManagedProcessHandle {
   readonly id: string;
@@ -52,18 +64,14 @@ export interface ManagedProcessHandle {
     readonly nextCursor: number;
     readonly droppedEntries: number;
   };
-  readonly waitUntil: (
-    predicate: (snapshot: ProcessSnapshot) => boolean,
-    timeoutMs: number,
-  ) => Effect.Effect<boolean>;
-  readonly writeStdin: (payload: string) => Effect.Effect<number, ProcessManagerError>;
+  readonly waitUntil: WaitUntilFn;
+  readonly writeStdin: (
+    payload: string,
+    options?: WriteStdinOptions,
+  ) => Effect.Effect<number, ProcessManagerError>;
   readonly stop: (signal: StopSignal, forceAfterMs: number) => Effect.Effect<boolean>;
+  readonly closeScope: Effect.Effect<void>;
 }
-
-type WaitUntilFn = (
-  predicate: (snapshot: ProcessSnapshot) => boolean,
-  timeoutMs: number,
-) => Effect.Effect<boolean>;
 
 interface HandleContext {
   readonly input: SpawnHandleInput;
@@ -82,7 +90,21 @@ const INITIAL_SNAPSHOT: ProcessSnapshot = {
   exitedAt: undefined,
   stdinClosed: false,
   nextCursor: 0,
+  revision: 0,
 };
+
+const bumpSnapshot = (ctx: HandleContext) =>
+  SubscriptionRef.update(ctx.stateRef, (s) => ({
+    ...s,
+    nextCursor: ctx.buffer.nextCursor,
+    revision: s.revision + 1,
+  }));
+
+const endStdin = (ctx: HandleContext) =>
+  SubscriptionRef.update(ctx.stateRef, (s) => ({ ...s, stdinClosed: true })).pipe(
+    Effect.andThen(Queue.end(ctx.stdinQueue)),
+    Effect.ignore,
+  );
 
 const pumpStream = (
   ctx: HandleContext,
@@ -92,15 +114,15 @@ const pumpStream = (
   source.pipe(
     Stream.decodeText(),
     Stream.runForEach((chunk) =>
-      Effect.sync(() => ctx.buffer.append(streamName, chunk)).pipe(
-        Effect.flatMap((added) =>
-          added > 0
-            ? SubscriptionRef.update(ctx.stateRef, (s) => ({
-                ...s,
-                nextCursor: ctx.buffer.nextCursor,
-              }))
-            : Effect.void,
-        ),
+      chunk.length === 0
+        ? Effect.void
+        : Effect.sync(() => ctx.buffer.append(streamName, chunk)).pipe(
+            Effect.andThen(bumpSnapshot(ctx)),
+          ),
+    ),
+    Effect.andThen(
+      Effect.sync(() => ctx.buffer.flush(streamName)).pipe(
+        Effect.flatMap((flushed) => (flushed > 0 ? bumpSnapshot(ctx) : Effect.void)),
       ),
     ),
     Effect.ignore,
@@ -127,8 +149,9 @@ const watchProcessExit = (
         signal = exitResult.success.signal;
       }
     } else {
-      ctx.buffer.append("stderr", `[spawn error] ${exitResult.failure.message}`);
+      ctx.buffer.append("stderr", `[spawn error] ${exitResult.failure.message}\n`);
     }
+    ctx.buffer.flush();
 
     yield* SubscriptionRef.update(ctx.stateRef, (s) => ({
       ...s,
@@ -138,40 +161,42 @@ const watchProcessExit = (
       exitedAt: s.exitedAt ?? exitedAt,
       stdinClosed: true,
       nextCursor: ctx.buffer.nextCursor,
+      revision: s.revision + 1,
     }));
     yield* Queue.end(ctx.stdinQueue).pipe(Effect.ignore);
+    yield* Scope.close(ctx.processScope, Exit.void);
   });
 
 const makeWaitUntil =
   (stateRef: SubscriptionRef.SubscriptionRef<ProcessSnapshot>): WaitUntilFn =>
-  (predicate, timeoutMs) => {
-    if (timeoutMs <= 0) {
-      return SubscriptionRef.get(stateRef).pipe(Effect.map(predicate));
-    }
-    return SubscriptionRef.changes(stateRef).pipe(
-      Stream.filter(predicate),
-      Stream.runHead,
-      Effect.timeoutOption(Duration.millis(timeoutMs)),
-      Effect.map((outcome) => Option.isSome(outcome) && Option.isSome(outcome.value)),
-    );
-  };
+  (predicate, timeoutMs) =>
+    timeoutMs <= 0
+      ? SubscriptionRef.get(stateRef).pipe(Effect.map(predicate))
+      : SubscriptionRef.changes(stateRef).pipe(
+          Stream.filter(predicate),
+          Stream.runHead,
+          Effect.timeoutOption(Duration.millis(timeoutMs)),
+          Effect.map((outcome) => Option.isSome(outcome) && Option.isSome(outcome.value)),
+        );
 
 const makeWriteStdin = (ctx: HandleContext) =>
   Effect.fn("ManagedProcessHandle.writeStdin")(function* (
     payload: string,
+    options?: WriteStdinOptions,
   ): Effect.fn.Return<number, ProcessManagerError> {
     const current = yield* SubscriptionRef.get(ctx.stateRef);
+    const notWritable = ProcessManagerError.make({
+      message: `Process '${ctx.input.id}' stdin is not writable`,
+    });
     if (current.status !== "running" || current.stdinClosed) {
-      return yield* ProcessManagerError.make({
-        message: `Process '${ctx.input.id}' stdin is not writable`,
-      });
+      return yield* notWritable;
     }
     const bytes = utf8Encoder.encode(payload);
-    const offered = yield* Queue.offer(ctx.stdinQueue, bytes);
-    if (!offered) {
-      return yield* ProcessManagerError.make({
-        message: `Process '${ctx.input.id}' stdin is not writable`,
-      });
+    if (bytes.byteLength > 0 && !(yield* Queue.offer(ctx.stdinQueue, bytes))) {
+      return yield* notWritable;
+    }
+    if (options?.closeStdin === true) {
+      yield* endStdin(ctx);
     }
     return bytes.byteLength;
   });
@@ -186,19 +211,16 @@ const makeStopHandle = (ctx: HandleContext, waitUntil: WaitUntilFn) =>
       yield* Scope.close(ctx.processScope, Exit.void);
       return true;
     }
-    yield* SubscriptionRef.update(ctx.stateRef, (s) => ({ ...s, stdinClosed: true }));
-    yield* Queue.end(ctx.stdinQueue).pipe(Effect.ignore);
+    yield* endStdin(ctx);
     yield* ctx.child
       .kill({
         killSignal: signal,
         forceKillAfter: signal === "SIGKILL" ? undefined : Duration.millis(forceAfterMs),
       })
       .pipe(Effect.ignore);
-    const exited = yield* waitUntil(
-      (s) => s.status === "exited",
-      signal === "SIGKILL" ? KILL_CONFIRM_WAIT_MS : forceAfterMs + KILL_CONFIRM_WAIT_MS,
-    );
-    if (!exited) {
+    const waitMs =
+      signal === "SIGKILL" ? KILL_CONFIRM_WAIT_MS : forceAfterMs + KILL_CONFIRM_WAIT_MS;
+    if (!(yield* waitUntil((s) => s.status === "exited", waitMs))) {
       const exitedAt = yield* Clock.currentTimeMillis;
       yield* SubscriptionRef.update(ctx.stateRef, (s) => ({
         ...s,
@@ -233,20 +255,9 @@ const buildManagedHandle = (ctx: HandleContext): ManagedProcessHandle => {
     waitUntil,
     writeStdin: makeWriteStdin(ctx),
     stop: makeStopHandle(ctx, waitUntil),
+    closeScope: Scope.close(ctx.processScope, Exit.void),
   };
 };
-
-const attachProcessFibers = Effect.fnUntraced(function* (ctx: HandleContext) {
-  const stdoutFiber = yield* Effect.forkIn(
-    pumpStream(ctx, "stdout", ctx.child.stdout),
-    ctx.processScope,
-  );
-  const stderrFiber = yield* Effect.forkIn(
-    pumpStream(ctx, "stderr", ctx.child.stderr),
-    ctx.processScope,
-  );
-  yield* Effect.forkIn(watchProcessExit(ctx, stdoutFiber, stderrFiber), ctx.processScope);
-});
 
 /** @stability unstable */
 export const spawnManagedProcess = Effect.fn("ManagedProcessHandle.spawn")(function* (
@@ -257,14 +268,13 @@ export const spawnManagedProcess = Effect.fn("ManagedProcessHandle.spawn")(funct
   const processScope = yield* Scope.fork(parentScope);
   const stdinQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const startedAt = yield* Clock.currentTimeMillis;
-
   const command = ChildProcess.make(input.command, {
     cwd: input.cwd,
-    ...(input.env === undefined ? {} : { env: { ...input.env }, extendEnv: true }),
+    env: { ...scrubbedHostEnv(), ...DEFAULT_PROCESS_ENV, ...input.env },
+    extendEnv: false,
     shell: true,
     stdin: { stream: Stream.fromQueue(stdinQueue), endOnDone: true },
   });
-
   const child = yield* spawner.spawn(command).pipe(
     Scope.provide(processScope),
     Effect.tapError(() => Scope.close(processScope, Exit.void)),
@@ -274,8 +284,6 @@ export const spawnManagedProcess = Effect.fn("ManagedProcessHandle.spawn")(funct
       }),
     ),
   );
-
-  const stateRef = yield* SubscriptionRef.make<ProcessSnapshot>(INITIAL_SNAPSHOT);
   const ctx: HandleContext = {
     input,
     startedAt,
@@ -283,8 +291,10 @@ export const spawnManagedProcess = Effect.fn("ManagedProcessHandle.spawn")(funct
     child,
     stdinQueue,
     buffer: new ProcessOutputBuffer(),
-    stateRef,
+    stateRef: yield* SubscriptionRef.make<ProcessSnapshot>(INITIAL_SNAPSHOT),
   };
-  yield* attachProcessFibers(ctx);
+  const stdoutFiber = yield* Effect.forkIn(pumpStream(ctx, "stdout", child.stdout), processScope);
+  const stderrFiber = yield* Effect.forkIn(pumpStream(ctx, "stderr", child.stderr), processScope);
+  yield* Effect.forkIn(watchProcessExit(ctx, stdoutFiber, stderrFiber), parentScope);
   return buildManagedHandle(ctx);
 });

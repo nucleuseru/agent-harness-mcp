@@ -72,6 +72,11 @@ export const ProcessWriteParams = Schema.Struct({
       description: "Append a trailing newline to input (defaults to true)",
     }),
   ),
+  closeStdin: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Close process stdin (send EOF) after writing input (defaults to false)",
+    }),
+  ),
   waitMs: Schema.optional(
     Schema.Number.annotate({
       description:

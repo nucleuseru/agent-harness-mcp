@@ -76,13 +76,13 @@ const makeWriteOperations = (
 ): WriteOperations => ({
   writeFile: (absolutePath, content) =>
     runPromise(
-      assertPath(absolutePath, { allowMissingLeaf: true }).pipe(
+      assertPath(absolutePath, { allowMissingLeaf: true, intent: "write" }).pipe(
         Effect.flatMap((safePath) => fs.writeFileString(safePath, content)),
       ),
     ),
   mkdir: (dir) =>
     runPromise(
-      assertPath(dir, { allowMissingLeaf: true }).pipe(
+      assertPath(dir, { allowMissingLeaf: true, intent: "write" }).pipe(
         Effect.flatMap((safeDir) => fs.makeDirectory(safeDir, { recursive: true })),
       ),
     ),
@@ -102,13 +102,13 @@ const makeEditOperations = (
     ),
   writeFile: (absolutePath, content) =>
     runPromise(
-      assertPath(absolutePath, { allowMissingLeaf: true }).pipe(
+      assertPath(absolutePath, { allowMissingLeaf: true, intent: "write" }).pipe(
         Effect.flatMap((safePath) => fs.writeFileString(safePath, content)),
       ),
     ),
   access: (absolutePath) =>
     runPromise(
-      assertPath(absolutePath).pipe(
+      assertPath(absolutePath, { intent: "write" }).pipe(
         Effect.flatMap((safePath) => fs.access(safePath, { readable: true, writable: true })),
       ),
     ),

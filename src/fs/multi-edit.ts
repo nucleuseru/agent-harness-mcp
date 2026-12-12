@@ -3,8 +3,6 @@ import {
   Array as Arr,
   Effect,
   type FileSystem,
-  Option,
-  Order,
   type Path,
   Result,
   Schema,
@@ -12,27 +10,26 @@ import {
 } from "effect";
 
 import { formatUnknownError } from "../shared/errors";
+import { applyReplacementsToText, type SingleEditSpec } from "./edit-matching";
 import type { ContainedPathResolver } from "./ops";
+
+export type { SingleEditSpec };
 
 export class MultiEditError extends Schema.TaggedError<MultiEditError>()("MultiEditError", {
   message: Schema.String,
 }) {}
-
-export interface SingleEditSpec {
-  readonly oldText: string;
-  readonly newText: string;
-}
 
 export interface FileEditSpec {
   readonly path: string;
   readonly edits: ReadonlyArray<SingleEditSpec>;
 }
 
-interface MatchedReplacement {
-  readonly editIndex: number;
-  readonly start: number;
-  readonly end: number;
-  readonly newText: string;
+export interface FileFingerprintTracker {
+  readonly record: (safePath: string) => Effect.Effect<void>;
+  readonly assertFresh: (
+    safePath: string,
+    displayPath: string,
+  ) => Effect.Effect<void, { readonly message: string }>;
 }
 
 interface PreparedFileEdit {
@@ -43,112 +40,6 @@ interface PreparedFileEdit {
   readonly editCount: number;
   readonly patch: string;
 }
-
-const byMatchStart: Order.Order<MatchedReplacement> = Order.mapInput(
-  Order.Number,
-  (match) => match.start,
-);
-
-const normalizeLf = (text: string): string =>
-  Str.replaceAll("\r", "\n")(Str.replaceAll("\r\n", "\n")(text));
-
-const splitBom = (text: string): { readonly bom: string; readonly body: string } =>
-  Str.startsWith("\uFEFF")(text)
-    ? { bom: "\uFEFF", body: Str.slice(1)(text) }
-    : { bom: "", body: text };
-
-const assertNoOverlaps = (
-  displayPath: string,
-  matches: ReadonlyArray<MatchedReplacement>,
-): Effect.Effect<void, MultiEditError> => {
-  for (let i = 1; i < matches.length; i += 1) {
-    const prev = matches[i - 1];
-    const curr = matches[i];
-    if (prev !== undefined && curr !== undefined && prev.end > curr.start) {
-      return Effect.fail(
-        MultiEditError.make({
-          message: `Edits ${prev.editIndex} and ${curr.editIndex} overlap in '${displayPath}'`,
-        }),
-      );
-    }
-  }
-  return Effect.void;
-};
-
-const matchUniqueReplacements = Effect.fnUntraced(function* (
-  displayPath: string,
-  baseLf: string,
-  edits: ReadonlyArray<SingleEditSpec>,
-): Effect.fn.Return<ReadonlyArray<MatchedReplacement>, MultiEditError> {
-  if (edits.length === 0) {
-    return yield* MultiEditError.make({
-      message: `File '${displayPath}' must have at least one edit`,
-    });
-  }
-
-  const matches: Array<MatchedReplacement> = [];
-  for (const [index, edit] of edits.entries()) {
-    const oldLf = normalizeLf(edit.oldText);
-    const newLf = normalizeLf(edit.newText);
-    if (oldLf.length === 0) {
-      return yield* MultiEditError.make({
-        message: `File '${displayPath}' edits[${index}].oldText must not be empty`,
-      });
-    }
-
-    const firstIdx = Str.indexOf(oldLf)(baseLf);
-    if (Option.isNone(firstIdx)) {
-      return yield* MultiEditError.make({
-        message: `Could not find exact text for '${displayPath}' edits[${index}]`,
-      });
-    }
-    if (Option.isSome(Str.indexOf(oldLf, firstIdx.value + 1)(baseLf))) {
-      return yield* MultiEditError.make({
-        message: `Found multiple occurrences for '${displayPath}' edits[${index}]; provide more surrounding context`,
-      });
-    }
-
-    matches.push({
-      editIndex: index,
-      start: firstIdx.value,
-      end: firstIdx.value + oldLf.length,
-      newText: newLf,
-    });
-  }
-
-  const sorted = Arr.sort(matches, byMatchStart);
-  yield* assertNoOverlaps(displayPath, sorted);
-  return sorted;
-});
-
-const applyEditsToText = Effect.fnUntraced(function* (
-  displayPath: string,
-  originalText: string,
-  edits: ReadonlyArray<SingleEditSpec>,
-): Effect.fn.Return<
-  { readonly nextText: string; readonly baseLf: string; readonly nextLf: string },
-  MultiEditError
-> {
-  const { bom, body } = splitBom(originalText);
-  const usesCrlf = Str.includes("\r\n")(body);
-  const baseLf = normalizeLf(body);
-  const matches = yield* matchUniqueReplacements(displayPath, baseLf, edits);
-
-  let nextLf = baseLf;
-  for (let i = matches.length - 1; i >= 0; i -= 1) {
-    const match = matches[i];
-    if (match !== undefined) {
-      nextLf = `${Str.slice(0, match.start)(nextLf)}${match.newText}${Str.slice(match.end)(nextLf)}`;
-    }
-  }
-
-  if (nextLf === baseLf) {
-    return yield* MultiEditError.make({ message: `No changes produced for '${displayPath}'` });
-  }
-
-  const restoredLineEndings = usesCrlf ? Str.replaceAll("\n", "\r\n")(nextLf) : nextLf;
-  return { nextText: `${bom}${restoredLineEndings}`, baseLf, nextLf };
-});
 
 const readEditableBytes = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
@@ -170,9 +61,10 @@ const prepareSingleFileEdit = Effect.fnUntraced(function* (
   guard: ContainedPathResolver,
   fileSpec: FileEditSpec,
   seenPaths: Set<string>,
+  fingerprints?: FileFingerprintTracker,
 ): Effect.fn.Return<PreparedFileEdit, MultiEditError> {
   const safePath = yield* guard
-    .resolveContainedPath(fileSpec.path)
+    .resolveContainedPath(fileSpec.path, { intent: "write" })
     .pipe(Effect.mapError((error) => MultiEditError.make({ message: error.message })));
 
   if (seenPaths.has(safePath)) {
@@ -182,22 +74,31 @@ const prepareSingleFileEdit = Effect.fnUntraced(function* (
   }
   seenPaths.add(safePath);
 
+  if (fingerprints !== undefined) {
+    yield* fingerprints
+      .assertFresh(safePath, fileSpec.path)
+      .pipe(Effect.mapError((error) => MultiEditError.make({ message: error.message })));
+  }
+
   const displayPath = pathService.relative(guard.rootRealPath, safePath);
   const originalBytes = yield* readEditableBytes(fs, safePath, fileSpec.path);
   const originalText = new TextDecoder("utf8").decode(originalBytes);
-  const { nextText, baseLf, nextLf } = yield* applyEditsToText(
+  const applied = applyReplacementsToText({
     displayPath,
     originalText,
-    fileSpec.edits,
-  );
+    edits: fileSpec.edits,
+  });
+  if (!applied.ok) {
+    return yield* MultiEditError.make({ message: applied.message });
+  }
 
   return {
     displayPath,
     safePath,
     originalBytes,
-    nextContent: nextText,
+    nextContent: applied.nextText,
     editCount: fileSpec.edits.length,
-    patch: generateUnifiedPatch(displayPath, baseLf, nextLf, 3),
+    patch: generateUnifiedPatch(displayPath, applied.baseLf, applied.nextLf, 3),
   };
 });
 
@@ -255,8 +156,9 @@ export const applyAtomicMultiEdit = Effect.fn("Workspace.applyAtomicMultiEdit")(
   readonly pathService: Path.Path;
   readonly guard: ContainedPathResolver;
   readonly files: ReadonlyArray<FileEditSpec>;
+  readonly fingerprints?: FileFingerprintTracker | undefined;
 }) {
-  const { fs, pathService, guard, files } = params;
+  const { fs, pathService, guard, files, fingerprints } = params;
   if (files.length === 0) {
     return yield* MultiEditError.make({
       message: "multi_edit requires at least one file entry",
@@ -266,11 +168,17 @@ export const applyAtomicMultiEdit = Effect.fn("Workspace.applyAtomicMultiEdit")(
   const seenPaths = new Set<string>();
   const prepared = yield* Effect.forEach(
     files,
-    (fileSpec) => prepareSingleFileEdit(fs, pathService, guard, fileSpec, seenPaths),
+    (fileSpec) => prepareSingleFileEdit(fs, pathService, guard, fileSpec, seenPaths, fingerprints),
     { concurrency: 1 },
   );
 
   yield* commitPreparedEdits(fs, prepared);
+  if (fingerprints !== undefined) {
+    yield* Effect.forEach(prepared, (item) => fingerprints.record(item.safePath), {
+      discard: true,
+      concurrency: 1,
+    });
+  }
 
   const totalEdits = Arr.reduce(prepared, 0, (acc, item) => acc + item.editCount);
   const header = `Successfully edited ${prepared.length} file(s) (${totalEdits} replacement(s)).`;

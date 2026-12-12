@@ -2,18 +2,17 @@
 import { createServer } from "node:http";
 
 import { NodeHttpServer, NodeServices } from "@effect/platform-node";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, String as Str } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { ProcessManager } from "../process/manager";
 import { WorkspaceGuard } from "../workspace/confinement";
 import { collectWorkspaceSnapshot, formatWorkspaceInstructions } from "../workspace/context";
 import {
   CodingToolkit,
-  CodingToolkitLayer,
+  ProvidedCodingToolkitLayer,
+  ProvidedReadOnlyToolkitLayer,
   ReadOnlyToolkit,
-  ReadOnlyToolkitLayer,
   toMcpContentBlocks,
 } from "./tools/toolkits";
 
@@ -24,6 +23,7 @@ export interface ServerConfig {
   readonly path: `/${string}`;
   readonly readOnly: boolean;
   readonly allowedOrigins: ReadonlyArray<string>;
+  readonly requireOrigin?: boolean | undefined;
 }
 
 const multimodalContentMappers = {
@@ -31,19 +31,36 @@ const multimodalContentMappers = {
   read_many: toMcpContentBlocks,
 };
 
+const isHealthPath = (url: string): boolean => url === "/health" || Str.startsWith("/health?")(url);
+
+const requireOriginMiddleware = HttpRouter.use((router) =>
+  router.addGlobalMiddleware((next) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (request.method === "GET" && isHealthPath(request.url)) {
+        return yield* next;
+      }
+      const origin = request.headers["origin"];
+      if (origin === undefined || Str.trim(origin).length === 0) {
+        return HttpServerResponse.text("Missing Origin header", { status: 403 });
+      }
+      return yield* next;
+    }),
+  ),
+);
+
 const makeToolkitRegistrations = (
   config: ServerConfig,
   workspaceLayer: ReturnType<typeof WorkspaceGuard.layer>,
 ) =>
   config.readOnly
     ? McpServer.toolkit(ReadOnlyToolkit, { content: multimodalContentMappers }).pipe(
-        Layer.provide(ReadOnlyToolkitLayer),
+        Layer.provide(ProvidedReadOnlyToolkitLayer),
         Layer.provide(workspaceLayer),
         Layer.provide(NodeServices.layer),
       )
     : McpServer.toolkit(CodingToolkit, { content: multimodalContentMappers }).pipe(
-        Layer.provide(CodingToolkitLayer),
-        Layer.provide(ProcessManager.layer),
+        Layer.provide(ProvidedCodingToolkitLayer),
         Layer.provide(workspaceLayer),
         Layer.provide(NodeServices.layer),
       );
@@ -75,6 +92,7 @@ export const makeMcpRoutesLayer = (config: ServerConfig) => {
         ],
         allowedOrigins: config.allowedOrigins,
         allowSessionTermination: true,
+        allowSubscriptions: false,
         registrations: makeToolkitRegistrations(config, workspaceLayer),
       }).pipe(Layer.provide(baseLayer));
 
@@ -89,7 +107,10 @@ export const makeMcpRoutesLayer = (config: ServerConfig) => {
         }),
       );
 
-      return Layer.mergeAll(mcpLayer, healthLayer);
+      const routesLayer = Layer.mergeAll(mcpLayer, healthLayer);
+      return config.requireOrigin === true
+        ? Layer.mergeAll(routesLayer, requireOriginMiddleware)
+        : routesLayer;
     }),
   ).pipe(Layer.provide(baseLayer));
 };

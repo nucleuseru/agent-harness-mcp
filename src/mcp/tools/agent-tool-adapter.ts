@@ -30,6 +30,7 @@ export interface ExecuteAgentToolInput<P extends Record<string, unknown>> {
   readonly params: P;
   readonly pathToCheck?: string | undefined;
   readonly allowMissingLeaf?: boolean | undefined;
+  readonly intent?: "read" | "write" | undefined;
 }
 
 const stripUndefined = <P extends Record<string, unknown>>(params: P): P => {
@@ -85,11 +86,28 @@ export const formatTextResultContent = (content: ReadonlyArray<RawToolContentBlo
   return Arr.join(parts, "\n");
 };
 
+export const coalesceMultimodalBlocks = (
+  blocks: ReadonlyArray<MultimodalResultType[number]>,
+): MultimodalResultType => {
+  const textParts: Array<string> = [];
+  const imageBlocks: Array<MultimodalResultType[number]> = [];
+  for (const block of blocks) {
+    if (block.type === "text") {
+      textParts.push(block.text);
+    } else {
+      imageBlocks.push(block);
+    }
+  }
+  return textParts.length > 0
+    ? [{ type: "text", text: Arr.join(textParts, "\n\n") }, ...imageBlocks]
+    : imageBlocks;
+};
+
 /** @stability unstable */
 export const toMcpContentBlocks = (
   blocks: MultimodalResultType,
 ): McpSchema.CallToolResult["content"] =>
-  Arr.map(blocks, (block) =>
+  Arr.map(coalesceMultimodalBlocks(blocks), (block) =>
     block.type === "text"
       ? { type: "text" as const, text: block.text }
       : {
@@ -103,11 +121,12 @@ export const executeRawAgentTool = <P extends Record<string, unknown>>(
   input: ExecuteAgentToolInput<P>,
 ): Effect.Effect<ReadonlyArray<RawToolContentBlock>, ToolExecutionError> =>
   Effect.gen(function* () {
-    const { toolName, agentTool, guard, params, pathToCheck, allowMissingLeaf } = input;
+    const { toolName, agentTool, guard, params, pathToCheck, allowMissingLeaf, intent } = input;
     if (pathToCheck !== undefined) {
       yield* guard
         .resolveContainedPath(pathToCheck, {
           allowMissingLeaf: allowMissingLeaf ?? false,
+          intent: intent ?? "read",
         })
         .pipe(
           Effect.mapError((error) =>

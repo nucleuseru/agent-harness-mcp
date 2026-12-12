@@ -1,7 +1,8 @@
 import { NodeServices } from "@effect/platform-node";
-import { expect, layer } from "@effect/vitest";
+import { describe, expect, it as unitIt, layer } from "@effect/vitest";
 import { Array as Arr, Effect, FileSystem, Path } from "effect";
 
+import { toMcpContentBlocks } from "../../src/mcp/tools/agent-tool-adapter";
 import {
   acquireTestApp,
   callTool,
@@ -9,6 +10,24 @@ import {
   initializeSession,
   makeConfig,
 } from "../helpers/mcp-test-client";
+
+describe("Multimodal content coalescing", () => {
+  unitIt("coalesces multiple text blocks into one while preserving image blocks", () => {
+    const imgA = new Uint8Array([1, 2, 3]);
+    const imgB = new Uint8Array([4, 5, 6]);
+    const result = toMcpContentBlocks([
+      { type: "text", text: "first part" },
+      { type: "image", data: imgA, mimeType: "image/png" },
+      { type: "text", text: "second part" },
+      { type: "image", data: imgB, mimeType: "image/jpeg" },
+    ]);
+
+    expect(result).toHaveLength(3);
+    expect(result[0]).toEqual({ type: "text", text: "first part\n\nsecond part" });
+    expect(result[1]).toEqual({ type: "image", data: imgA, mimeType: "image/png" });
+    expect(result[2]).toEqual({ type: "image", data: imgB, mimeType: "image/jpeg" });
+  });
+});
 
 layer(NodeServices.layer, { excludeTestServices: true })(
   "Phase 1: dynamic instructions and find confinement",

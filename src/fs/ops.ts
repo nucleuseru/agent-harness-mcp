@@ -9,6 +9,7 @@ import {
 } from "effect";
 
 import { formatUnknownError, WorkspacePathError } from "../shared/errors";
+import { isProtectedWritePath } from "./protected-paths";
 
 export {
   moveContainedPath,
@@ -19,6 +20,8 @@ export {
 
 export interface ResolvePathOptions {
   readonly allowMissingLeaf?: boolean;
+  /** `write` additionally rejects protected paths (git hooks/config, dotenv files, keys). */
+  readonly intent?: "read" | "write";
 }
 
 export interface ContainedPathResolver {
@@ -150,6 +153,66 @@ export const assertSafeFindPattern = (params: {
   return Effect.succeed(pattern);
 };
 
+const resolveRealPath = Effect.fn("WorkspaceGuard.resolveRealPath")(function* (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly pathService: Path.Path;
+  readonly rootRealPath: string;
+  readonly targetPath: string;
+  readonly options?: ResolvePathOptions | undefined;
+}): Effect.fn.Return<string, WorkspacePathError> {
+  const { fs, pathService, rootRealPath, targetPath, options } = params;
+  const candidate = pathService.resolve(rootRealPath, targetPath);
+  if (!isLexicallyInside(pathService, rootRealPath, candidate)) {
+    return yield* WorkspacePathError.make({
+      path: targetPath,
+      root: rootRealPath,
+      message: `Path '${targetPath}' escapes workspace root '${rootRealPath}'`,
+    });
+  }
+
+  return yield* fs.realPath(candidate).pipe(
+    Effect.filterOrFail(
+      (realTarget) => isLexicallyInside(pathService, rootRealPath, realTarget),
+      (realTarget) =>
+        WorkspacePathError.make({
+          path: targetPath,
+          root: rootRealPath,
+          message: `Resolved path '${realTarget}' escapes workspace root '${rootRealPath}'`,
+        }),
+    ),
+    Effect.catch((error) => {
+      if (isWorkspacePathError(error)) {
+        return Effect.fail(error);
+      }
+      if (options?.allowMissingLeaf !== true || !isNotFoundError(error)) {
+        return Effect.fail(toWorkspaceError({ rootRealPath, targetPath, error }));
+      }
+      return resolveMissingLeaf({ fs, pathService, rootRealPath, targetPath, candidate });
+    }),
+  );
+});
+
+const assertWritable = (params: {
+  readonly pathService: Path.Path;
+  readonly rootRealPath: string;
+  readonly targetPath: string;
+  readonly candidates: ReadonlyArray<string>;
+}): Effect.Effect<void, WorkspacePathError> => {
+  const { pathService, rootRealPath, targetPath, candidates } = params;
+  const protectedHit = Arr.some(candidates, (candidate) =>
+    isProtectedWritePath(pathService.relative(rootRealPath, candidate)),
+  );
+  return protectedHit
+    ? Effect.fail(
+        WorkspacePathError.make({
+          path: targetPath,
+          root: rootRealPath,
+          message: `Path '${targetPath}' is protected and cannot be modified through the harness`,
+        }),
+      )
+    : Effect.void;
+};
+
 /** @stability unstable */
 export const resolveContainedPath = Effect.fn("WorkspaceGuard.resolveContainedPath")(
   function* (params: {
@@ -159,35 +222,17 @@ export const resolveContainedPath = Effect.fn("WorkspaceGuard.resolveContainedPa
     readonly targetPath: string;
     readonly options?: ResolvePathOptions | undefined;
   }): Effect.fn.Return<string, WorkspacePathError> {
-    const { fs, pathService, rootRealPath, targetPath, options } = params;
-    const candidate = pathService.resolve(rootRealPath, targetPath);
-    if (!isLexicallyInside(pathService, rootRealPath, candidate)) {
-      return yield* WorkspacePathError.make({
-        path: targetPath,
-        root: rootRealPath,
-        message: `Path '${targetPath}' escapes workspace root '${rootRealPath}'`,
+    const resolved = yield* resolveRealPath(params);
+    if (params.options?.intent === "write") {
+      const { pathService, rootRealPath, targetPath } = params;
+      const lexical = pathService.resolve(rootRealPath, targetPath);
+      yield* assertWritable({
+        pathService,
+        rootRealPath,
+        targetPath,
+        candidates: [lexical, resolved],
       });
     }
-
-    return yield* fs.realPath(candidate).pipe(
-      Effect.filterOrFail(
-        (realTarget) => isLexicallyInside(pathService, rootRealPath, realTarget),
-        (realTarget) =>
-          WorkspacePathError.make({
-            path: targetPath,
-            root: rootRealPath,
-            message: `Resolved path '${realTarget}' escapes workspace root '${rootRealPath}'`,
-          }),
-      ),
-      Effect.catch((error) => {
-        if (isWorkspacePathError(error)) {
-          return Effect.fail(error);
-        }
-        if (options?.allowMissingLeaf !== true || !isNotFoundError(error)) {
-          return Effect.fail(toWorkspaceError({ rootRealPath, targetPath, error }));
-        }
-        return resolveMissingLeaf({ fs, pathService, rootRealPath, targetPath, candidate });
-      }),
-    );
+    return resolved;
   },
 );

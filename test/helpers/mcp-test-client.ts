@@ -42,6 +42,7 @@ const ONE_PIXEL_PNG_BASE64 =
 export const makeConfig = (params: {
   readonly cwd: string;
   readonly readOnly?: boolean;
+  readonly requireOrigin?: boolean;
 }): ServerConfig => ({
   cwd: params.cwd,
   host: "127.0.0.1",
@@ -49,6 +50,7 @@ export const makeConfig = (params: {
   path: "/mcp",
   readOnly: params.readOnly ?? false,
   allowedOrigins: ["https://gemini.google.com"],
+  requireOrigin: params.requireOrigin,
 });
 
 /** @stability unstable */
@@ -67,17 +69,22 @@ export const postMcp = Effect.fn("McpTestClient.postMcp")(function* (params: {
   readonly body: unknown;
   readonly sessionId?: string | null;
   readonly origin?: string;
+  readonly protocolVersion?: string;
+  readonly mcpMethod?: string;
 }) {
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
-    "mcp-protocol-version": "2025-11-25",
+    "mcp-protocol-version": params.protocolVersion ?? "2025-11-25",
   };
   if (Predicate.isString(params.sessionId)) {
     headers["mcp-session-id"] = params.sessionId;
   }
   if (Predicate.isString(params.origin)) {
     headers["origin"] = params.origin;
+  }
+  if (Predicate.isString(params.mcpMethod)) {
+    headers["mcp-method"] = params.mcpMethod;
   }
 
   const encodedBody = yield* Schema.encodeEffect(UnknownFromJsonString)(params.body);

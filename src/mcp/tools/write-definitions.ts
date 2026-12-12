@@ -110,6 +110,12 @@ export const VerifyParams = Schema.Struct({
         "Include output logs for passing checks as well as failed ones (defaults to false)",
     }),
   ),
+  affected: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Run Vitest-backed test checks in --changed mode for modified files only (defaults to false)",
+    }),
+  ),
 });
 
 export const BashParams = Schema.Struct({

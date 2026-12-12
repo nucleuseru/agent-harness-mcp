@@ -52,6 +52,27 @@ describe("ProcessOutputBuffer ring buffer", () => {
     expect(buffer.matchesPattern(/l4/u)).toBe(true);
     expect(buffer.matchesPattern(/l1/u)).toBe(false);
   });
+
+  it("assembles split chunks, strips ANSI SGR/OSC codes, and collapses carriage returns", () => {
+    const buffer = new ProcessOutputBuffer({ maxEntries: 10, maxBytes: 1024 });
+    buffer.append("stdout", "\u001B[32mREADY_");
+    buffer.append("stdout", "PORT:\u001B[1m5173\u001B[0m\n");
+    buffer.append("stdout", "10%\r50%\r\u001B]0;title\u0007100% done\n");
+    buffer.append("stderr", "partial");
+
+    expect(buffer.matchesPattern(/^READY_PORT:5173$/u)).toBe(true);
+    expect(buffer.matchesPattern(/^partial$/u)).toBe(true);
+
+    const slice = buffer.read({ cursor: 0 });
+    expect(Arr.map(slice.entries, (entry) => entry.text)).toEqual([
+      "READY_PORT:5173",
+      "100% done",
+      "partial",
+    ]);
+    expect(slice.nextCursor).toBe(2);
+    buffer.flush();
+    expect(buffer.nextCursor).toBe(3);
+  });
 });
 
 layer(NodeServices.layer, { excludeTestServices: true })(
@@ -147,6 +168,46 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         });
         expect(readEmpty.isError).toBe(false);
         expect(readEmpty.content[0]?.text).toContain("Output: (none)");
+      }),
+    );
+  },
+);
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "Phase 2.5: chunked ANSI readyPattern and closeStdin EOF",
+  (scopedIt) => {
+    scopedIt.effect("matches chunked ANSI readyPattern and supports closeStdin EOF", () =>
+      Effect.gen(function* () {
+        const { workspaceDir } = yield* createProcessWorkspace();
+        const app = yield* acquireTestApp(makeConfig({ cwd: workspaceDir }));
+        const { sessionId } = yield* initializeSession({ handler: app.handler });
+
+        const chunkedCmd =
+          "node -e \"process.stdout.write('\\x1b[32mREADY_'); setTimeout(() => { process.stdout.write('PORT:4242\\x1b[0m\\n'); }, 40); let buf=''; process.stdin.setEncoding('utf8'); process.stdin.on('data', d => { buf += d; }); process.stdin.on('end', () => { console.log('EOF:' + buf.trim()); });\"";
+        const started = yield* callTool({
+          handler: app.handler,
+          id: 2,
+          name: "process_start",
+          args: { command: chunkedCmd, readyPattern: "^READY_PORT:4242$", readyTimeoutMs: 5000 },
+          sessionId,
+        });
+        expect(started.isError).toBe(false);
+        const startText = started.content[0]?.text ?? "";
+        expect(startText).toContain("readyPattern: matched");
+        expect(startText).toContain("READY_PORT:4242");
+
+        const wrote = yield* callTool({
+          handler: app.handler,
+          id: 3,
+          name: "process_write",
+          args: { id: "proc_1", input: "final-payload", closeStdin: true, waitMs: 2000 },
+          sessionId,
+        });
+        expect(wrote.isError).toBe(false);
+        const writeText = wrote.content[0]?.text ?? "";
+        expect(writeText).toContain("stdin: closed");
+        expect(writeText).toContain("EOF:final-payload");
+        expect(writeText).toContain("exited (code 0)");
       }),
     );
   },

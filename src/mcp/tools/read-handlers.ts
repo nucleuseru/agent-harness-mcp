@@ -7,7 +7,10 @@ import {
 import { Array as Arr, Effect, Option, Path, String as Str } from "effect";
 
 import { WorkspaceGuard } from "../../workspace/confinement";
+import { FileFingerprints } from "../../workspace/file-fingerprints";
+import { ToolMiddleware } from "../middleware/tool-middleware";
 import {
+  coalesceMultimodalBlocks,
   type ExecutableAgentTool,
   executeAgentTool,
   executeRawAgentTool,
@@ -61,9 +64,17 @@ const filterConfinedFindOutput = Effect.fnUntraced(function* (
     : `${Arr.join(safeLines, "\n")}${notice}`;
 });
 
+const recordReadFingerprint = (
+  guard: WorkspaceGuard["Service"],
+  fingerprints: FileFingerprints["Service"],
+  targetPath: string,
+): Effect.Effect<void> =>
+  guard.resolveContainedPath(targetPath).pipe(Effect.flatMap(fingerprints.record), Effect.ignore);
+
 const readBatchEntry = (
   readTool: ExecutableAgentTool<typeof ReadParams.Type>,
   guard: WorkspaceGuard["Service"],
+  fingerprints: FileFingerprints["Service"],
   file: typeof ReadParams.Type,
 ): Effect.Effect<ReadonlyArray<MultimodalResultType[number]>> =>
   executeRawAgentTool({
@@ -73,6 +84,7 @@ const readBatchEntry = (
     params: file,
     pathToCheck: file.path,
   }).pipe(
+    Effect.tap(() => recordReadFingerprint(guard, fingerprints, file.path)),
     Effect.flatMap(toMultimodalBlocks),
     Effect.map((converted): ReadonlyArray<MultimodalResultType[number]> => {
       const header = `=== ${file.path} ===`;
@@ -89,26 +101,10 @@ const readBatchEntry = (
     ),
   );
 
-const coalesceMultimodalBlocks = (
-  blocks: ReadonlyArray<MultimodalResultType[number]>,
-): MultimodalResultType => {
-  const textParts: Array<string> = [];
-  const imageBlocks: Array<MultimodalResultType[number]> = [];
-  for (const block of blocks) {
-    if (block.type === "text") {
-      textParts.push(block.text);
-    } else {
-      imageBlocks.push(block);
-    }
-  }
-  return textParts.length > 0
-    ? [{ type: "text", text: Arr.join(textParts, "\n\n") }, ...imageBlocks]
-    : imageBlocks;
-};
-
 const makeReadManyHandler = (
   readTool: ExecutableAgentTool<typeof ReadParams.Type>,
   guard: WorkspaceGuard["Service"],
+  fingerprints: FileFingerprints["Service"],
 ) =>
   Effect.fn("McpTools.read_many")(function* (params: typeof ReadManyParams.Type) {
     if (params.files.length === 0) {
@@ -130,7 +126,7 @@ const makeReadManyHandler = (
 
     const perFileBlocks = yield* Effect.forEach(
       params.files,
-      (file) => readBatchEntry(readTool, guard, file),
+      (file) => readBatchEntry(readTool, guard, fingerprints, file),
       { concurrency: 4 },
     );
 
@@ -171,48 +167,68 @@ const makeFindHandler = (
     return yield* filterConfinedFindOutput(pathService, guard, searchBaseDir, rawOutput);
   });
 
-/** @stability unstable */
-export const makeReadOnlyHandlers = (params: {
+interface ReadHandlerDeps {
   readonly guard: WorkspaceGuard["Service"];
   readonly pathService: Path.Path;
-}) => {
-  const { guard, pathService } = params;
-  const readTool = createReadTool(guard.rootRealPath, { operations: guard.operations.read });
+  readonly middleware: ToolMiddleware["Service"];
+  readonly fingerprints: FileFingerprints["Service"];
+}
+
+const makeSearchHandlers = ({ guard, pathService, middleware: mw }: ReadHandlerDeps) => {
   const grepTool = createGrepTool(guard.rootRealPath, { operations: guard.operations.grep });
   const findTool = createFindTool(guard.rootRealPath);
   const lsTool = createLsTool(guard.rootRealPath, { operations: guard.operations.ls });
-
   return {
-    read: Effect.fn("McpTools.read")(function* (input: typeof ReadParams.Type) {
-      const content = yield* executeRawAgentTool({
-        toolName: "read",
-        agentTool: readTool,
-        guard,
-        params: input,
-        pathToCheck: input.path,
-      });
-      return yield* toMultimodalBlocks(content);
-    }),
-    read_many: makeReadManyHandler(readTool, guard),
-    grep: Effect.fn("McpTools.grep")(function* (input: typeof GrepParams.Type) {
-      return yield* executeAgentTool({
-        toolName: "grep",
-        agentTool: grepTool,
-        guard,
-        params: input,
-        pathToCheck: input.path,
-      });
-    }),
-    find: makeFindHandler(pathService, findTool, guard),
-    ls: Effect.fn("McpTools.ls")(function* (input: typeof LsParams.Type) {
-      return yield* executeAgentTool({
-        toolName: "ls",
-        agentTool: lsTool,
-        guard,
-        params: input,
-        pathToCheck: input.path,
-      });
-    }),
+    grep: mw.text(
+      "grep",
+      Effect.fn("McpTools.grep")(function* (input: typeof GrepParams.Type) {
+        return yield* executeAgentTool({
+          toolName: "grep",
+          agentTool: grepTool,
+          guard,
+          params: input,
+          pathToCheck: input.path,
+        });
+      }),
+    ),
+    find: mw.text("find", makeFindHandler(pathService, findTool, guard)),
+    ls: mw.text(
+      "ls",
+      Effect.fn("McpTools.ls")(function* (input: typeof LsParams.Type) {
+        return yield* executeAgentTool({
+          toolName: "ls",
+          agentTool: lsTool,
+          guard,
+          params: input,
+          pathToCheck: input.path,
+        });
+      }),
+    ),
+  };
+};
+
+/** @stability unstable */
+export const makeReadOnlyHandlers = (params: ReadHandlerDeps) => {
+  const { guard, middleware: mw, fingerprints } = params;
+  const readTool = createReadTool(guard.rootRealPath, { operations: guard.operations.read });
+  return {
+    read: mw.blocks(
+      "read",
+      Effect.fn("McpTools.read")(function* (input: typeof ReadParams.Type) {
+        const content = yield* executeRawAgentTool({
+          toolName: "read",
+          agentTool: readTool,
+          guard,
+          params: input,
+          pathToCheck: input.path,
+        });
+        const blocks = yield* toMultimodalBlocks(content);
+        yield* recordReadFingerprint(guard, fingerprints, input.path);
+        return blocks;
+      }),
+    ),
+    read_many: mw.blocks("read_many", makeReadManyHandler(readTool, guard, fingerprints)),
+    ...makeSearchHandlers(params),
   };
 };
 
@@ -221,6 +237,10 @@ export const ReadOnlyToolkitLayer = ReadOnlyToolkit.toLayer(
   Effect.gen(function* () {
     const guard = yield* WorkspaceGuard;
     const pathService = yield* Path.Path;
-    return ReadOnlyToolkit.of(makeReadOnlyHandlers({ guard, pathService }));
+    const middleware = yield* ToolMiddleware;
+    const fingerprints = yield* FileFingerprints;
+    return ReadOnlyToolkit.of(
+      makeReadOnlyHandlers({ guard, pathService, middleware, fingerprints }),
+    );
   }),
 );
