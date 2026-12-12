@@ -1,7 +1,14 @@
 import { Effect, String as Str } from "effect";
 
-import { readWorkspaceFile, writeWorkspaceFile } from "./harness-client";
+import { readWorkspaceFile, type EvalSession, writeWorkspaceFile } from "./harness-client";
 import type { EvalTask } from "./tasks-core";
+
+const inspectAndClickSubmit = (s: EvalSession, port: number, screenshot: boolean) =>
+  Effect.gen(function* () {
+    const opened = yield* s.call("browser_open", { port, path: "/", screenshot });
+    const ref = /"Submit"[^\n]*\[ref=([^\]]+)\]/u.exec(opened.text)?.[1] ?? "e2";
+    return yield* s.call("browser_act", { actions: [{ type: "click", ref }] });
+  });
 
 const TS_CONFIG_JSON = `{
   "compilerOptions": {
@@ -185,6 +192,68 @@ export const extraEvalTasks: ReadonlyArray<EvalTask> = [
           commands: [{ name: "ok", command: 'node -e "process.exit(0)"' }],
         });
         return !second.isError && Str.includes("Verification PASS")(v.text);
+      }),
+  },
+  {
+    id: "dev-server-ui-debug",
+    category: "browser",
+    expectMutating: true,
+    setup: (dir) =>
+      Effect.gen(function* () {
+        yield* writeWorkspaceFile(
+          dir,
+          "public/index.html",
+          "<title>Eval UI</title><button id='go' onclick=\"document.getElementById('out').textContent='Broken'\">Submit</button><p id='out'>Idle</p>",
+        );
+        yield* writeWorkspaceFile(
+          dir,
+          "app-server.mjs",
+          "import http from 'node:http'; import fs from 'node:fs';\nconst s = http.createServer((_, r) => { r.writeHead(200, {'content-type':'text/html'}); r.end(fs.readFileSync('public/index.html','utf8')); });\ns.listen(0, '127.0.0.1', () => console.log('READY:' + s.address().port));\n",
+        );
+      }),
+    run: (s) =>
+      Effect.gen(function* () {
+        yield* s.call("workspace_info", {
+          action: "task_set",
+          goal: "Fix UI button label and verify via browser",
+          scopePaths: ["public"],
+          tasks: [{ id: "T1", title: "Fix Submit button output", status: "in_progress" }],
+        });
+        const started = yield* s.call("process_start", {
+          command: "node app-server.mjs",
+          readyPattern: "READY:\\d+",
+          waitMs: 3000,
+        });
+        const port = Number(/READY:(\d+)/u.exec(started.text)?.[1] ?? 0);
+        const procId =
+          /processId:\s*(\S+)|id:\s*(\S+)/iu.exec(started.text)?.[1] ??
+          /processId:\s*(\S+)|id:\s*(\S+)/iu.exec(started.text)?.[2] ??
+          "";
+        if (port <= 0) {
+          return false;
+        }
+        yield* inspectAndClickSubmit(s, port, true);
+        yield* s.call("read", { path: "public/index.html" });
+        yield* s.call("edit", {
+          path: "public/index.html",
+          edits: [{ oldText: "'Broken'", newText: "'Fixed'" }],
+        });
+        const fixedAct = yield* inspectAndClickSubmit(s, port, false);
+        const snap = yield* s.call("browser_snapshot", {
+          screenshot: false,
+          saveScreenshotPath: ".harness/artifacts/ui-eval.png",
+        });
+        if (procId.length > 0) {
+          yield* s.call("process_stop", { id: procId });
+        }
+        const v = yield* s.call("verify", {
+          commands: [{ name: "smoke", command: 'node -e "process.exit(0)"' }],
+        });
+        return (
+          Str.includes("Fixed")(fixedAct.text) &&
+          Str.includes(".harness/artifacts/ui-eval.png")(snap.text) &&
+          Str.includes("Verification PASS")(v.text)
+        );
       }),
   },
 ];

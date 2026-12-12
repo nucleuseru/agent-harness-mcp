@@ -207,19 +207,21 @@ const fetchLspPostEditPair = Effect.fnUntraced(function* (params: {
     if (edit.previousText === undefined) {
       baseline = [];
     } else {
+      const preSeq = session.capturePublishSeq(uri);
       yield* session
         .syncDocument({ uri, languageId, text: edit.previousText, notifySave: false })
         .pipe(Effect.ignore);
       baseline = yield* session
-        .fetchDiagnostics({ uri, timeoutMs })
+        .fetchDiagnostics({ uri, timeoutMs, sinceSeq: preSeq })
         .pipe(Effect.orElseSucceed((): ReadonlyArray<LspDiagnostic> => []));
     }
   }
+  const currentSeq = session.capturePublishSeq(uri);
   yield* session
     .syncDocument({ uri, languageId, text: edit.currentText, notifySave: true })
     .pipe(Effect.ignore);
   const current = yield* session
-    .fetchDiagnostics({ uri, timeoutMs })
+    .fetchDiagnostics({ uri, timeoutMs, sinceSeq: currentSeq })
     .pipe(Effect.orElseSucceed((): ReadonlyArray<LspDiagnostic> => []));
   session.setBaseline(uri, current);
   return { baseline, current };

@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+
 import {
   Array as Arr,
   Duration,
@@ -12,7 +14,7 @@ import {
 import { ChildProcess, type ChildProcessSpawner } from "effect/process";
 
 import { scrubbedHostEnv } from "../workspace/env-scrub";
-import type { LspDiagnostic } from "./protocol";
+import { type LspDiagnostic, LspError } from "./protocol";
 
 const OXLINT_TIMEOUT = Duration.seconds(2);
 const OXLINT_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
@@ -55,8 +57,41 @@ const toLspDiagnostic = (
   };
 };
 
+const resolveOxlintInvocation = Effect.fnUntraced(function* (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly pathService: Path.Path;
+  readonly rootRealPath: string;
+  readonly safePath: string;
+}): Effect.fn.Return<
+  Option.Option<{ readonly command: string; readonly args: ReadonlyArray<string> }>
+> {
+  const { fs, pathService, rootRealPath, safePath } = params;
+  const localBin = pathService.join(rootRealPath, "node_modules", ".bin", "oxlint");
+  const hasLocal = yield* fs.exists(localBin).pipe(Effect.orElseSucceed(() => false));
+  if (hasLocal) {
+    return Option.some({ command: localBin, args: ["--format", "json", safePath] });
+  }
+  return yield* Effect.try({
+    try: () => {
+      const req = createRequire(import.meta.url);
+      const pkgJson = req.resolve("oxlint/package.json");
+      return {
+        command: process.execPath,
+        args: [
+          pathService.join(pathService.dirname(pkgJson), "bin", "oxlint"),
+          "--format",
+          "json",
+          safePath,
+        ],
+      };
+    },
+    catch: () => LspError.make({ message: "oxlint unavailable" }),
+  }).pipe(Effect.option);
+});
+
 /**
- * Runs single-file `oxlint --format json` when the workspace provides `node_modules/.bin/oxlint`.
+ * Runs single-file `oxlint --format json` using workspace `node_modules/.bin/oxlint` or
+ * the harness's bundled `oxlint` fallback.
  * Returns an empty array cleanly if `oxlint` is unavailable, unsupported for the file, or times out.
  *
  * @stability unstable
@@ -74,16 +109,16 @@ export const runSingleFileOxlint = Effect.fn("LspOxlint.checkFile")(function* (p
   if (!OXLINT_EXTENSIONS.has(ext)) {
     return [];
   }
-  const localBin = pathService.join(rootRealPath, "node_modules", ".bin", "oxlint");
-  const hasBin = yield* fs.exists(localBin).pipe(Effect.orElseSucceed(() => false));
-  if (!hasBin) {
+  const invocationOpt = yield* resolveOxlintInvocation({ fs, pathService, rootRealPath, safePath });
+  if (Option.isNone(invocationOpt)) {
     return [];
   }
+  const { command, args } = invocationOpt.value;
 
   const run = Effect.scoped(
     Effect.gen(function* () {
       const handle = yield* spawner.spawn(
-        ChildProcess.make(localBin, ["--format", "json", safePath], {
+        ChildProcess.make(command, args, {
           cwd: rootRealPath,
           env: { ...scrubbedHostEnv(envAllowlist), NO_COLOR: "1" },
           extendEnv: false,

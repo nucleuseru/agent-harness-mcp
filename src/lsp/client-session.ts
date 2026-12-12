@@ -17,15 +17,17 @@ export interface LspServerSession {
   readonly serverKey: string;
   readonly rpc: LspRpcClient;
   readonly supportsPullDiagnostics: boolean;
+  readonly capturePublishSeq: (uri: string) => number;
   readonly syncDocument: (params: {
     readonly uri: string;
     readonly languageId: string;
     readonly text: string;
     readonly notifySave: boolean;
-  }) => Effect.Effect<void, LspError>;
+  }) => Effect.Effect<boolean, LspError>;
   readonly fetchDiagnostics: (params: {
     readonly uri: string;
     readonly timeoutMs: number;
+    readonly sinceSeq?: number | undefined;
   }) => Effect.Effect<ReadonlyArray<LspDiagnostic>, LspError>;
   readonly getBaseline: (uri: string) => ReadonlyArray<LspDiagnostic> | undefined;
   readonly setBaseline: (uri: string, diags: ReadonlyArray<LspDiagnostic>) => void;
@@ -50,6 +52,7 @@ const hasDiagnosticProvider = (initResult: unknown): boolean =>
 
 const createNotificationHandler = (deps: {
   readonly published: Map<string, ReadonlyArray<LspDiagnostic>>;
+  readonly publishSeq: Map<string, number>;
   readonly waiters: Map<string, Array<Deferred.Deferred<ReadonlyArray<LspDiagnostic>>>>;
 }) =>
   Effect.fnUntraced(function* (method: string, params: unknown) {
@@ -62,6 +65,7 @@ const createNotificationHandler = (deps: {
     }
     const { uri, diagnostics } = decoded.value;
     deps.published.set(uri, diagnostics);
+    deps.publishSeq.set(uri, (deps.publishSeq.get(uri) ?? 0) + 1);
     const pending = deps.waiters.get(uri);
     if (pending === undefined || pending.length === 0) {
       return;
@@ -75,9 +79,14 @@ const createNotificationHandler = (deps: {
 const waitForPublishedDiagnostics = Effect.fnUntraced(function* (params: {
   readonly uri: string;
   readonly timeoutMs: number;
+  readonly sinceSeq?: number | undefined;
   readonly published: Map<string, ReadonlyArray<LspDiagnostic>>;
+  readonly publishSeq: Map<string, number>;
   readonly waiters: Map<string, Array<Deferred.Deferred<ReadonlyArray<LspDiagnostic>>>>;
 }) {
+  if (params.sinceSeq !== undefined && (params.publishSeq.get(params.uri) ?? 0) > params.sinceSeq) {
+    return params.published.get(params.uri) ?? [];
+  }
   const waiter = yield* Deferred.make<ReadonlyArray<LspDiagnostic>>();
   const existing = params.waiters.get(params.uri) ?? [];
   existing.push(waiter);
@@ -107,6 +116,7 @@ const makeSyncDocument = (
   Effect.fnUntraced(function* (input) {
     const docs = yield* Ref.get(openDocsRef);
     const current = docs.get(input.uri);
+    let sent = false;
     if (current === undefined) {
       yield* rpc.notify("textDocument/didOpen", {
         textDocument: {
@@ -119,6 +129,7 @@ const makeSyncDocument = (
       yield* Ref.update(openDocsRef, (map) =>
         new Map(map).set(input.uri, { version: 1, text: input.text }),
       );
+      sent = true;
     } else if (current.text !== input.text) {
       const nextVersion = current.version + 1;
       yield* rpc.notify("textDocument/didChange", {
@@ -128,19 +139,23 @@ const makeSyncDocument = (
       yield* Ref.update(openDocsRef, (map) =>
         new Map(map).set(input.uri, { version: nextVersion, text: input.text }),
       );
+      sent = true;
     }
     if (input.notifySave) {
       yield* rpc.notify("textDocument/didSave", {
         textDocument: { uri: input.uri },
         text: input.text,
       });
+      sent = true;
     }
+    return sent;
   });
 
 const makeFetchDiagnostics = (deps: {
   readonly rpc: LspRpcClient;
   readonly supportsPullDiagnostics: boolean;
   readonly published: Map<string, ReadonlyArray<LspDiagnostic>>;
+  readonly publishSeq: Map<string, number>;
   readonly waiters: Map<string, Array<Deferred.Deferred<ReadonlyArray<LspDiagnostic>>>>;
 }): LspServerSession["fetchDiagnostics"] =>
   Effect.fnUntraced(function* (input) {
@@ -148,7 +163,9 @@ const makeFetchDiagnostics = (deps: {
       return yield* waitForPublishedDiagnostics({
         uri: input.uri,
         timeoutMs: input.timeoutMs,
+        sinceSeq: input.sinceSeq,
         published: deps.published,
+        publishSeq: deps.publishSeq,
         waiters: deps.waiters,
       });
     }
@@ -180,11 +197,14 @@ export const initializeLspSession = Effect.fn("LspSession.initialize")(function*
   ) => Effect.Effect<LspRpcClient, LspError>;
 }): Effect.fn.Return<LspServerSession, LspError> {
   const published = new Map<string, ReadonlyArray<LspDiagnostic>>();
+  const publishSeq = new Map<string, number>();
   const waiters = new Map<string, Array<Deferred.Deferred<ReadonlyArray<LspDiagnostic>>>>();
   const baselines = new Map<string, ReadonlyArray<LspDiagnostic>>();
   const openDocsRef = yield* Ref.make(new Map<string, OpenDocState>());
 
-  const rpc = yield* params.spawnClient(createNotificationHandler({ published, waiters }));
+  const rpc = yield* params.spawnClient(
+    createNotificationHandler({ published, publishSeq, waiters }),
+  );
   const initResult = yield* rpc
     .request("initialize", {
       processId: process.pid,
@@ -201,8 +221,15 @@ export const initializeLspSession = Effect.fn("LspSession.initialize")(function*
     serverKey: params.serverKey,
     rpc,
     supportsPullDiagnostics,
+    capturePublishSeq: (uri) => publishSeq.get(uri) ?? 0,
     syncDocument: makeSyncDocument(rpc, openDocsRef),
-    fetchDiagnostics: makeFetchDiagnostics({ rpc, supportsPullDiagnostics, published, waiters }),
+    fetchDiagnostics: makeFetchDiagnostics({
+      rpc,
+      supportsPullDiagnostics,
+      published,
+      publishSeq,
+      waiters,
+    }),
     getBaseline: (uri) => baselines.get(uri),
     setBaseline: (uri, diags) => {
       baselines.set(uri, diags);

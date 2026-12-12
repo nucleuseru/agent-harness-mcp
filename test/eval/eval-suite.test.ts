@@ -10,12 +10,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
   "Phase 5: empirical local eval suite",
   (it) => {
     it.effect(
-      "runs all 12 benchmark tasks and scores 6 metrics from .harness/traces",
+      "runs all 13 benchmark tasks and scores 6 metrics from .harness/traces",
       () =>
         Effect.gen(function* () {
           expect(ALL_EVAL_TASKS.length).toBeGreaterThanOrEqual(10);
           const summary = yield* runEvalSuite({ taskAnchorEnabled: true });
-          expect(summary.taskCount).toBe(12);
+          expect(summary.taskCount).toBe(13);
           expect(Arr.filter(summary.results, (r) => !r.passed)).toEqual([]);
           expect(summary.testPassRate).toBe(1);
           expect(summary.toolCallsPerSolve).toBeGreaterThan(0);
@@ -24,7 +24,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           expect(summary.unverifiedStopRate).toBe(0);
           expect(formatSuiteSummary(summary)).toContain("passRate=100.0%");
         }),
-      30_000,
+      45_000,
     );
 
     it.effect(

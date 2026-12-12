@@ -109,6 +109,44 @@ export const saveEvidenceArtifact = Effect.fn("WorkspaceArtifacts.save")(functio
   return relativePath;
 });
 
+/**
+ * Saves raw binary evidence bytes (such as a PNG screenshot) to a caller-specified
+ * workspace-relative path confined under `.harness/artifacts/`.
+ *
+ * @stability unstable
+ */
+export const saveEvidenceBytesAtPath = Effect.fn("WorkspaceArtifacts.saveBytes")(
+  function* (params: {
+    readonly fs: FileSystem.FileSystem;
+    readonly pathService: Path.Path;
+    readonly guard: WorkspaceGuard["Service"];
+    readonly targetPath: string;
+    readonly bytes: Uint8Array;
+  }): Effect.fn.Return<string, ArtifactError> {
+    const { fs, pathService, guard, targetPath, bytes } = params;
+    const normalized = Str.replaceAll(
+      /^\.\//gu,
+      "",
+    )(Str.replaceAll("\\", "/")(Str.trim(targetPath)));
+    if (Str.endsWith("/")(normalized) || normalized === ARTIFACTS_DIRECTORY) {
+      return yield* ArtifactError.make({
+        message: `Artifact path '${targetPath}' must include a file name under '${ARTIFACTS_DIRECTORY}/'`,
+      });
+    }
+    const [validated] = yield* normalizeArtifactLinks([normalized]);
+    const relativePath = validated ?? normalized;
+    const safePath = yield* guard
+      .resolveContainedPath(relativePath, { allowMissingLeaf: true, intent: "write" })
+      .pipe(Effect.mapError((error) => ArtifactError.make({ message: error.message })));
+
+    yield* fs.makeDirectory(pathService.dirname(safePath), { recursive: true }).pipe(
+      Effect.andThen(fs.writeFile(safePath, bytes)),
+      Effect.mapError((error) => ArtifactError.make({ message: formatUnknownError(error) })),
+    );
+    return relativePath;
+  },
+);
+
 const byNewestFirst = Order.mapInput(Order.Number, (entry: ArtifactSummary) => -entry.mtimeMs);
 
 /**

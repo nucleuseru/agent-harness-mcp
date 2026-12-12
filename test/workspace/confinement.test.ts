@@ -19,7 +19,7 @@ const setupGuardFixture = Effect.fn("ConfinementTest.setup")(function* () {
 
   const services = yield* Layer.build(WorkspaceGuard.layer(workspaceDir));
   const guard = Context.get(services, WorkspaceGuard);
-  return { guard, pathService, workspaceDir };
+  return { fs, guard, pathService, workspaceDir };
 });
 
 layer(NodeServices.layer, { excludeTestServices: true })("WorkspaceGuard valid paths", (it) => {
@@ -99,6 +99,56 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         const mvErr = yield* Effect.flip(guard.movePath(".", "sub/root"));
         expect(rmErr).toBeInstanceOf(WorkspacePathError);
         expect(mvErr).toBeInstanceOf(WorkspacePathError);
+      }),
+    );
+  },
+);
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "WorkspaceGuard symlink entry mutations",
+  (it) => {
+    it.effect("moves and removes symlinks themselves without mutating target files", () =>
+      Effect.gen(function* () {
+        const { fs, guard, pathService } = yield* setupGuardFixture();
+        const realFile = pathService.join(guard.rootRealPath, "real.txt");
+        yield* fs.writeFileString(realFile, "keep");
+        yield* fs.symlink(realFile, pathService.join(guard.rootRealPath, "in-link"));
+        yield* fs.symlink(
+          pathService.join(guard.rootRealPath, "missing.txt"),
+          pathService.join(guard.rootRealPath, "dangling-link"),
+        );
+
+        const moved = yield* guard.movePath("in-link", "sub/moved-link");
+        expect(moved).toEqual({ from: "in-link", to: pathService.join("sub", "moved-link") });
+        const movedStat = yield* fs.lstat(
+          pathService.join(guard.rootRealPath, "sub", "moved-link"),
+        );
+        expect(movedStat.type).toBe("SymbolicLink");
+
+        yield* guard.removePath("sub/moved-link");
+        yield* guard.removePath("dangling-link");
+        const realContent = yield* fs.readFileString(realFile, "utf8");
+        expect(realContent).toBe("keep");
+      }),
+    );
+
+    it.effect("blocks protected-target symlinks and escaping parent symlink mutations", () =>
+      Effect.gen(function* () {
+        const { fs, guard, pathService } = yield* setupGuardFixture();
+        const envFile = pathService.join(guard.rootRealPath, ".env");
+        yield* fs.writeFileString(envFile, "SECRET=1");
+        yield* fs.symlink(envFile, pathService.join(guard.rootRealPath, "env-link"));
+
+        const rmProtected = yield* Effect.flip(guard.removePath("env-link"));
+        const mvProtected = yield* Effect.flip(guard.movePath("env-link", "plain.txt"));
+        const rmEscapeParent = yield* Effect.flip(guard.removePath("escape-link/secret.txt"));
+        const mvEscapeParent = yield* Effect.flip(guard.movePath("hello.txt", "escape-link/p.txt"));
+        expect(rmProtected).toBeInstanceOf(WorkspacePathError);
+        expect(mvProtected).toBeInstanceOf(WorkspacePathError);
+        expect(rmEscapeParent).toBeInstanceOf(WorkspacePathError);
+        expect(mvEscapeParent).toBeInstanceOf(WorkspacePathError);
+        const envContent = yield* fs.readFileString(envFile, "utf8");
+        expect(envContent).toBe("SECRET=1");
       }),
     );
   },

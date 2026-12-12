@@ -7,6 +7,7 @@ import type { WorkspaceGuard } from "./confinement";
 import { detectPackageManager } from "./context";
 import {
   applyAffectedMode,
+  type ExecutableVerifyCommand,
   executeChecks,
   formatVerifyReport,
   type VerifyCommand,
@@ -36,6 +37,9 @@ export interface VerifyOptions {
   readonly includePassingOutput?: boolean | undefined;
   readonly affected?: boolean | undefined;
   readonly saveArtifact?: boolean | string | undefined;
+  readonly prepareCommand?:
+    | ((command: string) => Effect.Effect<string, { readonly message: string }>)
+    | undefined;
 }
 
 const readContainedJson = <A>(
@@ -193,6 +197,26 @@ const maybeSaveVerifyArtifact = Effect.fnUntraced(function* (params: {
   return `${params.report}\n\nArtifact saved: ${artifactPath}`;
 });
 
+const prepareVerificationChecks = Effect.fnUntraced(function* (
+  checks: ReadonlyArray<VerifyCommand>,
+  prepareCommand?: VerifyOptions["prepareCommand"],
+): Effect.fn.Return<ReadonlyArray<ExecutableVerifyCommand>, VerifyError> {
+  if (prepareCommand === undefined) {
+    return checks;
+  }
+  return yield* Effect.forEach(
+    checks,
+    (check) =>
+      prepareCommand(check.command).pipe(
+        Effect.mapBoth({
+          onSuccess: (execCommand): ExecutableVerifyCommand => ({ ...check, execCommand }),
+          onFailure: (error) => VerifyError.make({ message: error.message }),
+        }),
+      ),
+    { concurrency: 1 },
+  );
+});
+
 /** @stability unstable */
 export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(function* (params: {
   readonly fs: FileSystem.FileSystem;
@@ -205,7 +229,7 @@ export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(functio
   const { fs, pathService, spawner, guard, options, envAllowlist } = params;
   const detected = yield* detectDefaultChecks(fs, guard);
   const selected = yield* selectChecks(detected.checks, options);
-  const checks =
+  const resolvedChecks =
     options.affected === true
       ? applyAffectedMode({
           checks: selected,
@@ -213,6 +237,7 @@ export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(functio
           testScript: detected.testScript,
         })
       : selected;
+  const checks = yield* prepareVerificationChecks(resolvedChecks, options.prepareCommand);
   const timeoutSeconds = Math.max(
     1,
     Math.floor(options.timeoutSeconds ?? detected.defaultTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS),

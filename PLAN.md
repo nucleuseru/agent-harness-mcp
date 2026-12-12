@@ -22,21 +22,23 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
 
 ---
 
-## 2. Current Baseline (Phases 1, 2 & 2.5 — Complete)
+## 2. Shipped Architecture & Baseline (Phases 1–5 Complete)
 
-**Shipped:** 17 MCP tools (5 read-only, 12 read-write), 9 test suites (**50/50 tests passing**), zero `tsc`/`oxlint`/`oxfmt` warnings, clean `dist/index.js` bundle.
+**Shipped:** **24** MCP tools in read-write mode (**8** in `--read-only`), **17 test suites** (**71 tests passing**), 13 reproducible eval tasks in `eval/`, zero `tsc`/`oxlint`/`oxfmt` warnings, clean `dist/index.js` bundle.
 
 ### Repo Layout
 
-- `src/index.ts` — CLI entry point (`effect/cli`: `--cwd`, `--host`, `--port`, `--path`, `--read-only`, `--allowed-origin`, `--require-origin`) resolving `cwd` via `Path.Path`.
+- `src/index.ts` — CLI entry point (`effect/cli`: `--cwd`, `--host`, `--port`, `--path`, `--read-only`, `--allowed-origin`, `--require-origin`, `--sandbox`, `--allow-external-browser`, `--quiet`, `--log-level`) resolving `cwd` via `Path.Path`.
 - `src/shared/` — Leaf error types and utilities (`ansi.ts`, `errors.ts`) with zero domain imports.
 - `src/fs/` — Pure filesystem operations with zero imports from `src/workspace/`: `ops.ts` (symlink-safe ancestor path resolution & `find` pattern validation), `mutation-ops.ts` (safe move/delete with protected-subtree checks), `protected-paths.ts` (`.git/hooks`, `.git/config`, `.harness/config.json`, `.env*`, `*.pem`/`*.key` guards), `multi-edit.ts` & `edit-matching.ts` (two-phase atomic multi-file editor with exact + whitespace-trimmed matching, byte rollback, BOM/CRLF preservation, and unified diffs).
-- `src/process/` — `ProcessManager` domain (`buffer.ts`, `format.ts`, `handle.ts`, `manager.ts`, `registry.ts`): `Layer.effect` + scoped finalizer teardown, `SubscriptionRef<ProcessSnapshot>` state/waiters, indexed UTF-8 ring buffer with pending-line buffering + ANSI/CR normalization, monotonic cursors, `readyPattern`, `Effect.Semaphore(1)` capacity gating, and stdin streaming (`closeStdin`).
-- `src/workspace/` — Workspace policy, execution, context & verification: `confinement.ts` (`WorkspaceGuard` service with `Effect.runPromiseWith` context-preserving bridge), `bash.ts` (Effect `ChildProcessSpawner`-backed lossless shell execution with scrubbed env and timeout), `verify.ts` & `verify-runner.ts` (parallel read-only batch verification timed via `Effect.timed`, `affected` mode, ANSI stripping, and 12 KB per-check spill), `env-scrub.ts` (child env scrubbing & outbound secret redaction), `file-fingerprints.ts` (`(mtimeMs, size)` staleness tracking), `output-spill.ts` (lossless `.harness/outputs/` spill with auto-pruning), `context.ts` & `skills.ts` (workspace snapshot & `.agents/skills`/`.claude/skills` index injected into MCP `instructions`).
-- `src/mcp/server.ts` — `McpServer.layerHttp` (`v2025_11_25`, `v2025_06_18`, `v2025_03_26`, `v2026_07_28`, `allowSubscriptions: false`), dynamic `initialize` instructions via `Layer.unwrap`, `/health` route (exempt from `--require-origin`), and tuned Node HTTP server timeouts.
-- `src/mcp/middleware/` — `tool-middleware.ts` (single-pass ANSI strip, secret redaction, strategy-aware output caps & spill) and `loop-guard.ts` (pre-execution circuit breaker + post-execution nudge/break and `..`-normalized edit streak tracking).
-- `src/mcp/tools/` — Thin MCP protocol layer: `toolkits.ts` (`ReadOnlyToolkit`, `CodingToolkit`, and their layers), `agent-tool-adapter.ts` (`Schema.Uint8ArrayFromBase64` multimodal decoding & structural single-text-block coalescing), `read-{definitions,handlers}.ts` (`read`, `read_many`, `grep`, `find`, `ls`), `write-{definitions,handlers}.ts`, `file-mutation-handlers.ts`, `execution-handlers.ts` (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`, `verify`, `bash`), `process-{definitions,handlers}.ts` (`process_start`, `process_read`, `process_write`, `process_list`, `process_stop`).
-- `test/` — `helpers/mcp-test-client.ts`, `mcp/{server,tools,middleware,phase25-upgrades,phase25-hardening,phase25-spill}.test.ts`, `process/process-manager.test.ts`, `workspace/{confinement,security-and-spill}.test.ts` (`@effect/vitest`, scoped temp dirs, 50 tests passing).
+- `src/process/` — `ProcessManager` domain (`buffer.ts`, `format.ts`, `handle.ts`, `manager.ts`, `registry.ts`): `Layer.effect` + scoped finalizer teardown, `SubscriptionRef<ProcessSnapshot>` state/waiters, indexed UTF-8 ring buffer with pending-line buffering + ANSI/CR normalization, monotonic cursors, `readyPattern`, `Effect.Semaphore(1)` capacity gating, optional `CommandSandbox` command wrapping, and stdin streaming (`closeStdin`).
+- `src/workspace/` — Workspace policy, execution, context, artifacts & sandboxing: `confinement.ts` (`WorkspaceGuard` service with `Effect.runPromiseWith` context-preserving bridge), `bash.ts` (Effect `ChildProcessSpawner`-backed lossless shell execution with scrubbed env and timeout), `verify.ts` & `verify-runner.ts` (parallel read-only batch verification timed via `Effect.timed`, `affected` mode, `CommandSandbox` parity, ANSI stripping, 12 KB per-check spill, and artifact export), `env-scrub.ts` (child env scrubbing & outbound secret redaction), `file-fingerprints.ts` (`(mtimeMs, size)` staleness tracking), `output-spill.ts` (lossless `.harness/outputs/` spill with auto-pruning), `artifacts.ts` (`.harness/artifacts/` storage & validation), `config.ts` (`.harness/config.json` Effect `Schema` & CLI overrides), `sandbox.ts` & `sandbox-runtime.ts` (deny patterns & fail-closed OS sandboxing), `tasks.ts` & `tasks-schema.ts` (`.harness/tasks.json` + `.harness/progress.md`), `subtree-agents.ts` (one-time nested `AGENTS.md` injection), and `context.ts` & `skills.ts` (workspace snapshot & `.agents/skills`/`.claude/skills` index injected into MCP `instructions`).
+- `src/browser/` — Scoped lazy Chromium inspection (`errors.ts`, `chromium.ts`, `guard.ts`, `route-guard.ts`, `telemetry.ts`, `format.ts`, `actions.ts`, `session.ts`, `inspect.ts`, `manager.ts`): auto-detected Chromium binary, ephemeral `BrowserContext`, redirect-safe SSRF route guard, untrusted ARIA/telemetry framing, and AI-mode ARIA snapshot/ref support.
+- `src/git/` — `git_inspect` (`inspect.ts`) and isolated shadow Git checkpoints (`shadow-store.ts`, `shadow-checkpoint.ts`).
+- `src/lsp/` — Lazy TypeScript 7 `tsc --lsp --stdio` + configured LSP servers and single-file `oxlint` diagnostics (`protocol.ts`, `jsonrpc-client.ts`, `oxlint.ts`, `client-session.ts`, `server-resolver.ts`, `queries.ts`, `manager.ts`, `repo-map.ts`).
+- `src/mcp/` — Thin MCP protocol layer: `server.ts`, `registrations.ts`, `logging.ts`, `trajectory.ts`, `middleware/` (`tool-middleware.ts`, `output-policy.ts`, `loop-guard.ts`, `task-anchor.ts`), and `tools/` (`toolkits.ts`, `tool-layers.ts`, `agent-tool-adapter.ts`, `read-*`, `write-*`, `file-mutation-handlers.ts`, `execution-handlers.ts`, `process-*`, `browser-*`, `code-intel-*`, `workspace-*`).
+- `eval/` — Local benchmark runner (`metrics.ts`, `harness-client.ts`, `tasks-core.ts`, `tasks-extra.ts`, `tasks.ts`, `runner.ts`, `ab-eval.ts`, `cli.ts`) scoring 13 tasks from `.harness/traces/*.jsonl`.
+- `test/` — 17 mirrored `@effect/vitest` suites across `test/{browser,eval,lsp,mcp,process,workspace}/` plus HTTP MCP helpers in `test/helpers/mcp-test-client.ts`.
 
 ---
 
@@ -91,16 +93,16 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
 
 ---
 
-## 4. Phase 3: Browser Inspection & Verification Toolkit (Playwright)
+## 4. Phase 3: Browser Inspection & Verification Toolkit (Playwright) (Complete)
 
 **Goal:** Let the agent visually inspect local web apps, interact reliably via Playwright AI-mode ARIA refs, capture token-disciplined native MCP screenshots, and surface console errors, dialog prompts, and failed network requests. **(Adds 3 consolidated tools; cumulative total: 20.)**
 
 ### Architecture
 
 - Add `playwright-core` (`>= 1.64`, with automatic Chromium binary detection) as an optional/lazy runtime dependency so unit tests without Chromium stay fast and server startup stays instant.
-- Split implementation cleanly across three ≤300-line modules:
-  - `src/browser/manager.ts` — `BrowserManager` Effect service (`Layer.scoped`), lazy Chromium launch, isolated ephemeral `BrowserContext`, multi-tab tracking, scope-finalizer teardown.
-  - `src/browser/guard.ts` — Structured `{ port, path, host }` URL builder + redirect-safe SSRF guard enforced via `context.route("**/*", ...)` against `browser.allowedHosts` (defaulting to IPv4/IPv6 loopback, `localhost`, and workspace-confined `file://`; external hosts blocked unless `--allow-external-browser` or `.harness/config.json` allows them).
+- Split implementation cleanly across ≤300-line modules in `src/browser/`:
+  - `src/browser/chromium.ts`, `errors.ts`, `session.ts`, `inspect.ts`, `actions.ts`, `format.ts`, `manager.ts` — `BrowserManager` Effect service (`Layer.effect` with scope finalizer teardown), lazy Chromium launch & auto-detection, isolated ephemeral `BrowserContext`, multi-tab tracking.
+  - `src/browser/guard.ts` & `src/browser/route-guard.ts` — Structured `{ port, path, host }` URL builder + redirect-safe SSRF guard enforced via `context.route("**/*", ...)` (`route.fetch({ maxRedirects: 0 })` + `Location` verification across hops) against `browser.allowedHosts` (defaulting to IPv4/IPv6 loopback, `localhost`, and workspace-confined `file://`; external hosts blocked unless `--allow-external-browser` or `.harness/config.json` allows them).
   - `src/browser/telemetry.ts` — Per-page listeners capturing `console` (`error`/`warning`), uncaught `pageerror`, failed network requests (`requestfailed` and HTTP status `>= 400`), and `page.on("dialog")` auto-dismiss/queue tracking so native `alert`/`confirm`/`prompt` modals never hang calls.
 - Frame ARIA snapshots and console output as untrusted page data to mitigate indirect prompt injection.
 
@@ -124,7 +126,7 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
 
 ---
 
-## 5. Phase 4: Observability, Shadow Git Checkpoints, OS Sandboxing & Policy
+## 5. Phase 4: Observability, Shadow Git Checkpoints, OS Sandboxing & Policy (Complete)
 
 **Goal:** Make remote sessions observable locally and via OTLP, provide zero-pollution rollback checkpoints, enforce kernel-level shell confinement, and keep workspace context refreshable without restarting the server. **(Adds 3 consolidated tools; cumulative total: 23.)**
 
@@ -167,7 +169,7 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
 
 ---
 
-## 6. Phase 5: TypeScript 7 Native LSP, Evidence Artifacts & Empirical Evals
+## 6. Phase 5: TypeScript 7 Native LSP, Evidence Artifacts & Empirical Evals (Complete)
 
 **Goal:** Close the loop from "tool server" to an Antigravity-class coding harness with sub-second post-edit type diagnostics, evidence artifacts, and a reproducible benchmark suite that validates every future harness change. **(Adds 1 consolidated tool; cumulative total: 24.)**
 
@@ -188,13 +190,13 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
 
 ## 7. Tool-Surface Budget Summary
 
-| Stage                                           | Added Tools                                                                                                                                                 | Cumulative Count |
-| :---------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------: |
-| **Phases 1–2 (Shipped)**                        | 5 read (`read`, `read_many`, `grep`, `find`, `ls`) + 5 write (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`) + `verify`, `bash` + 5 `process_*` |      **17**      |
-| **Phase 2.5 (Shipped)**                         | 0 (upgrades existing tools in place with middleware, loop guard, spill, fingerprints, protected paths, lossless bash/verify)                                |      **17**      |
-| **Phase 3 (Playwright Browser)**                | `browser_open`, `browser_act`, `browser_snapshot`                                                                                                           |      **20**      |
-| **Phase 4 (Git, Checkpoints, Context & Tasks)** | `git_inspect`, `workspace_checkpoint`, `workspace_info` _(snapshot + task/progress actions)_                                                                |      **23**      |
-| **Phase 5 (TS 7 LSP & Repo Map)**               | `code_intel`                                                                                                                                                |      **24**      |
+| Stage                                           | Added Tools                                                                                                                                                 | Cumulative Count  |
+| :---------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------: |
+| **Phases 1–2 (Shipped)**                        | 5 read (`read`, `read_many`, `grep`, `find`, `ls`) + 5 write (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`) + `verify`, `bash` + 5 `process_*` |      **17**       |
+| **Phase 2.5 (Shipped)**                         | 0 (upgrades existing tools in place with middleware, loop guard, spill, fingerprints, protected paths, lossless bash/verify)                                |      **17**       |
+| **Phase 3 (Playwright Browser)**                | `browser_open`, `browser_act`, `browser_snapshot`                                                                                                           | **20 (Complete)** |
+| **Phase 4 (Git, Checkpoints, Context & Tasks)** | `git_inspect`, `workspace_checkpoint`, `workspace_info` _(snapshot + task/progress actions)_                                                                | **23 (Complete)** |
+| **Phase 5 (TS 7 LSP & Repo Map)**               | `code_intel`                                                                                                                                                | **24 (Complete)** |
 
 ---
 

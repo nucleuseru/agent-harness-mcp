@@ -260,6 +260,9 @@ const makeShadowCheckpointService = Effect.gen(function* () {
       config.checkpointsEnabled
         ? semaphore.withPermit(createUnlocked(deps, `auto: ${reason}`, true)).pipe(
             Effect.asSome,
+            Effect.tapError((error) =>
+              Effect.logWarning(`Auto-checkpoint skipped (${reason}): ${error.message}`),
+            ),
             Effect.orElseSucceed(() => Option.none<CreateCheckpointResult>()),
           )
         : Effect.succeedNone,

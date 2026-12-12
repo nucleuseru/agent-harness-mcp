@@ -68,6 +68,12 @@ const cli = Command.make(
       ),
       Flag.withDefault(false),
     ),
+    allowExternalBrowser: Flag.Boolean("allow-external-browser").pipe(
+      Flag.withDescription(
+        "Allow browser_* tools to access non-loopback external HTTP/HTTPS hosts",
+      ),
+      Flag.withDefault(false),
+    ),
     quiet: Flag.Boolean("quiet").pipe(
       Flag.withAlias("q"),
       Flag.withDescription("Suppress info/debug logs (errors only to stderr)"),
@@ -92,6 +98,7 @@ const cli = Command.make(
         args.allowedOrigins.length > 0 ? args.allowedOrigins : DEFAULT_ALLOWED_ORIGINS,
       requireOrigin: args.requireOrigin,
       sandbox: args.sandbox,
+      allowExternalBrowser: args.allowExternalBrowser,
     };
 
     const runServer = Effect.gen(function* () {

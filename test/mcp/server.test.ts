@@ -179,21 +179,50 @@ const verifyReadOnlyWorkspaceInfo = Effect.fn("ServerTest.readOnlyWorkspaceInfo"
   expect(isRejected).toBe(true);
 });
 
+const READ_ONLY_TOOL_NAMES = [
+  "code_intel",
+  "find",
+  "git_inspect",
+  "grep",
+  "ls",
+  "read",
+  "read_many",
+  "workspace_info",
+] as const;
+
+const CODING_TOOL_NAMES = [
+  "bash",
+  "browser_act",
+  "browser_open",
+  "browser_snapshot",
+  "code_intel",
+  "delete_file",
+  "edit",
+  "find",
+  "git_inspect",
+  "grep",
+  "ls",
+  "move_file",
+  "multi_edit",
+  "process_list",
+  "process_read",
+  "process_start",
+  "process_stop",
+  "process_write",
+  "read",
+  "read_many",
+  "verify",
+  "workspace_checkpoint",
+  "workspace_info",
+  "write",
+] as const;
+
 layer(NodeServices.layer, { excludeTestServices: true })("MCP tool listing", (it) => {
   it.effect("lists only read-only tools and restricts workspace_info when readOnly=true", () =>
     Effect.gen(function* () {
       const { workspaceDir } = yield* createServerWorkspace();
       const names = yield* listToolNames(workspaceDir, true);
-      expect(names).toEqual([
-        "code_intel",
-        "find",
-        "git_inspect",
-        "grep",
-        "ls",
-        "read",
-        "read_many",
-        "workspace_info",
-      ]);
+      expect(names).toEqual([...READ_ONLY_TOOL_NAMES]);
       yield* verifyReadOnlyWorkspaceInfo(workspaceDir);
     }),
   );
@@ -202,29 +231,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("MCP tool listing", (it
     Effect.gen(function* () {
       const { workspaceDir } = yield* createServerWorkspace();
       const names = yield* listToolNames(workspaceDir, false);
-      expect(names).toEqual([
-        "bash",
-        "code_intel",
-        "delete_file",
-        "edit",
-        "find",
-        "git_inspect",
-        "grep",
-        "ls",
-        "move_file",
-        "multi_edit",
-        "process_list",
-        "process_read",
-        "process_start",
-        "process_stop",
-        "process_write",
-        "read",
-        "read_many",
-        "verify",
-        "workspace_checkpoint",
-        "workspace_info",
-        "write",
-      ]);
+      expect(names).toEqual([...CODING_TOOL_NAMES]);
     }),
   );
 });
@@ -235,42 +242,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("MCP tool execution", (
       const { workspaceDir } = yield* createServerWorkspace();
       const app = yield* acquireTestApp(makeConfig({ cwd: workspaceDir, readOnly: false }));
       const { sessionId } = yield* initializeSession({ handler: app.handler });
+      const run = (id: number, name: string, args: Record<string, unknown>) =>
+        callTool({ handler: app.handler, id, name, args, sessionId });
 
-      const w = yield* callTool({
-        handler: app.handler,
-        id: 2,
-        name: "write",
-        args: { path: "a.txt", content: "hi\n" },
-        sessionId,
-      });
-      expect(w.isError).toBe(false);
-
-      const e = yield* callTool({
-        handler: app.handler,
-        id: 3,
-        name: "edit",
-        args: { path: "a.txt", edits: [{ oldText: "hi", newText: "hello mcp" }] },
-        sessionId,
-      });
-      expect(e.isError).toBe(false);
-
-      const r = yield* callTool({
-        handler: app.handler,
-        id: 4,
-        name: "read",
-        args: { path: "a.txt" },
-        sessionId,
-      });
+      expect((yield* run(2, "write", { path: "a.txt", content: "hi\n" })).isError).toBe(false);
+      expect(
+        (yield* run(3, "edit", { path: "a.txt", edits: [{ oldText: "hi", newText: "hello mcp" }] }))
+          .isError,
+      ).toBe(false);
+      const r = yield* run(4, "read", { path: "a.txt" });
       expect(r.isError).toBe(false);
       expect(r.content[0]?.text).toContain("hello mcp");
-
-      const b = yield* callTool({
-        handler: app.handler,
-        id: 5,
-        name: "bash",
-        args: { command: "cat a.txt" },
-        sessionId,
-      });
+      const b = yield* run(5, "bash", { command: "cat a.txt" });
       expect(b.isError).toBe(false);
       expect(b.content[0]?.text).toContain("hello mcp");
     }),
@@ -283,7 +266,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("MCP tool escape preven
       const { workspaceDir } = yield* createServerWorkspace();
       const app = yield* acquireTestApp(makeConfig({ cwd: workspaceDir, readOnly: false }));
       const { sessionId } = yield* initializeSession({ handler: app.handler });
-
       const escapeResp = yield* callTool({
         handler: app.handler,
         id: 2,

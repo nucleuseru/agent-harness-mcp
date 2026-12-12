@@ -6,9 +6,15 @@ import {
   Option,
   Order,
   type Path,
+  Record as Rec,
   String as Str,
 } from "effect";
 
+import {
+  DEFAULT_RESOLVED_CONFIG,
+  type LspServerConfig,
+  WorkspaceConfig,
+} from "../workspace/config";
 import type { WorkspaceGuard } from "../workspace/confinement";
 import type { LspManagerService } from "./manager";
 import { LspError } from "./protocol";
@@ -29,6 +35,21 @@ const IGNORED_DIRS = new Set([
 ]);
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+
+const collectTargetExtensions = (
+  servers: Readonly<Record<string, LspServerConfig>>,
+): ReadonlySet<string> => {
+  const extensions = new Set(SOURCE_EXTENSIONS);
+  for (const cfg of Rec.values(servers)) {
+    for (const ext of cfg.extensions ?? []) {
+      const normalized = Str.toLowerCase(Str.trim(ext));
+      if (normalized.length > 0) {
+        extensions.add(Str.startsWith(".")(normalized) ? normalized : `.${normalized}`);
+      }
+    }
+  }
+  return extensions;
+};
 
 const EXPORT_DECL_RE =
   /^export\s+(?:declare\s+)?(?:abstract\s+)?(class|interface|type|enum|function|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)/u;
@@ -55,8 +76,9 @@ const collectSourceFiles = Effect.fnUntraced(function* (params: {
   readonly rootDir: string;
   readonly baseDir: string;
   readonly limit: number;
+  readonly extensions: ReadonlySet<string>;
 }) {
-  const { fs, pathService, rootDir, baseDir, limit } = params;
+  const { fs, pathService, rootDir, baseDir, limit, extensions } = params;
   const statOpt = yield* fs.stat(baseDir).pipe(Effect.option);
   if (Option.isSome(statOpt) && statOpt.value.type === "File") {
     return [baseDir] as ReadonlyArray<string>;
@@ -87,7 +109,7 @@ const collectSourceFiles = Effect.fnUntraced(function* (params: {
         continue;
       }
       const ext = Str.toLowerCase(pathService.extname(entry.name));
-      if (SOURCE_EXTENSIONS.has(ext)) {
+      if (extensions.has(ext)) {
         collected.push(pathService.join(current, entry.name));
       }
     }
@@ -112,6 +134,33 @@ const summarizeFileSymbols = Effect.fnUntraced(function* (params: {
   return Arr.take(extractFallbackSymbols(content), MAX_SYMBOLS_PER_FILE);
 });
 
+const formatRepoMapSection = (
+  pathService: Path.Path,
+  rootRealPath: string,
+  fullPath: string,
+  symbols: ReadonlyArray<string>,
+): string => {
+  const rel = Str.replaceAll("\\", "/")(pathService.relative(rootRealPath, fullPath));
+  return symbols.length === 0
+    ? rel
+    : `${rel}\n${Arr.join(
+        Arr.map(symbols, (s) => `  ${s}`),
+        "\n",
+      )}`;
+};
+
+const resolveRepoMapBase = Effect.fnUntraced(function* (
+  guard: WorkspaceGuard["Service"],
+  targetPath: string | undefined,
+): Effect.fn.Return<string, LspError> {
+  if (targetPath === undefined || Str.trim(targetPath).length === 0) {
+    return guard.rootRealPath;
+  }
+  return yield* guard
+    .resolveContainedPath(targetPath)
+    .pipe(Effect.mapError((error) => LspError.make({ message: error.message })));
+});
+
 /**
  * Builds a concise structural repository map listing source files and their top-level symbols.
  *
@@ -126,44 +175,33 @@ export const buildRepoMap = Effect.fn("LspRepoMap.build")(function* (params: {
   readonly limit?: number | undefined;
 }): Effect.fn.Return<string, LspError> {
   const { fs, pathService, guard, lsp, targetPath, limit } = params;
-  const baseDir =
-    targetPath !== undefined && Str.trim(targetPath).length > 0
-      ? yield* guard
-          .resolveContainedPath(targetPath)
-          .pipe(Effect.mapError((error) => LspError.make({ message: error.message })))
-      : guard.rootRealPath;
-
+  const maybeConfig = yield* Effect.serviceOption(WorkspaceConfig);
+  const config = Option.getOrElse(maybeConfig, () => DEFAULT_RESOLVED_CONFIG);
+  const baseDir = yield* resolveRepoMapBase(guard, targetPath);
   const safeLimit =
     limit !== undefined && Number.isFinite(limit)
       ? Num.clamp(Math.floor(limit), { minimum: 1, maximum: MAX_REPO_MAP_LIMIT })
       : DEFAULT_REPO_MAP_LIMIT;
-
   const files = yield* collectSourceFiles({
     fs,
     pathService,
     rootDir: guard.rootRealPath,
     baseDir,
     limit: safeLimit,
+    extensions: collectTargetExtensions(config.lspServers),
   });
-
   if (files.length === 0) {
     return "(no source files found)";
   }
-
-  const sections: Array<string> = [];
-  for (const fullPath of files) {
-    const rel = Str.replaceAll("\\", "/")(pathService.relative(guard.rootRealPath, fullPath));
-    const symbols = yield* summarizeFileSymbols({ fs, lsp, safePath: fullPath });
-    if (symbols.length === 0) {
-      sections.push(rel);
-    } else {
-      sections.push(
-        `${rel}\n${Arr.join(
-          Arr.map(symbols, (s) => `  ${s}`),
-          "\n",
-        )}`,
-      );
-    }
-  }
+  const sections = yield* Effect.forEach(
+    files,
+    (fullPath) =>
+      summarizeFileSymbols({ fs, lsp, safePath: fullPath }).pipe(
+        Effect.map((symbols) =>
+          formatRepoMapSection(pathService, guard.rootRealPath, fullPath, symbols),
+        ),
+      ),
+    { concurrency: 4 },
+  );
   return Arr.join(sections, "\n");
 });

@@ -89,6 +89,7 @@ export interface ResolvedHarnessConfig {
   readonly sandboxAllowedDomains: ReadonlyArray<string>;
   readonly sandboxDenyRead: ReadonlyArray<string>;
   readonly browserAllowedHosts: ReadonlyArray<string>;
+  readonly browserAllowExternal: boolean;
   readonly protectedPaths: ReadonlyArray<string>;
   readonly taskAnchorEnabled: boolean;
   readonly taskAnchorCadence: number;
@@ -104,6 +105,7 @@ export interface ResolvedHarnessConfig {
 
 export interface WorkspaceConfigOverrides {
   readonly sandboxEnabled?: boolean | undefined;
+  readonly allowExternalBrowser?: boolean | undefined;
 }
 
 /** @stability unstable */
@@ -129,6 +131,7 @@ export const resolveHarnessConfig = (params: {
     sandboxAllowedDomains: raw.sandbox?.allowedDomains ?? [],
     sandboxDenyRead: raw.sandbox?.denyRead ?? [],
     browserAllowedHosts: raw.browser?.allowedHosts ?? ["localhost", "127.0.0.1", "::1"],
+    browserAllowExternal: overrides?.allowExternalBrowser === true,
     protectedPaths: raw.protectedPaths ?? [],
     taskAnchorEnabled: raw.taskAnchor?.enabled ?? true,
     taskAnchorCadence: clampPositiveInt(raw.taskAnchor?.cadence, DEFAULT_TASK_ANCHOR_CADENCE),

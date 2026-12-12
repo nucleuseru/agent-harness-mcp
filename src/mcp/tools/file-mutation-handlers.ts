@@ -85,6 +85,18 @@ const appendPostEditDiagnostics = Effect.fnUntraced(function* (params: {
   return Option.isSome(diags) ? `${params.baseText}\n\n${diags.value}` : params.baseText;
 });
 
+const assertPathFreshness = (params: {
+  readonly guard: WorkspaceGuard["Service"];
+  readonly fingerprints: FileFingerprints["Service"];
+  readonly targetPath: string;
+}) =>
+  params.guard.resolveContainedPath(params.targetPath, { allowMissingLeaf: true }).pipe(
+    Effect.flatMap((safe) =>
+      params.fingerprints.assertFresh(safe, params.targetPath, { allowMissing: true }),
+    ),
+    Effect.catchTag("WorkspacePathError", () => Effect.void),
+  );
+
 const makePathMutationHandlers = ({
   guard,
   pathService,
@@ -96,6 +108,14 @@ const makePathMutationHandlers = ({
   move_file: mw.text(
     "move_file",
     Effect.fn("McpTools.move_file")(function* (params: typeof MoveFileParams.Type) {
+      yield* assertPathFreshness({ guard, fingerprints, targetPath: params.source }).pipe(
+        Effect.mapError(mapError("move_file")),
+      );
+      if (params.overwrite === true) {
+        yield* assertPathFreshness({ guard, fingerprints, targetPath: params.destination }).pipe(
+          Effect.mapError(mapError("move_file")),
+        );
+      }
       const result = yield* guard
         .movePath(params.source, params.destination, { overwrite: params.overwrite ?? false })
         .pipe(Effect.mapError(mapError("move_file")));

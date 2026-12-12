@@ -33,6 +33,10 @@ export const VerifyCommandSchema = Schema.Struct({
 
 export type VerifyCommand = typeof VerifyCommandSchema.Type;
 
+export interface ExecutableVerifyCommand extends VerifyCommand {
+  readonly execCommand?: string | undefined;
+}
+
 export interface CheckResult {
   readonly name: string;
   readonly command: string;
@@ -56,13 +60,14 @@ const checkCommand = (command: string, cwd: string, envAllowlist?: ReadonlyArray
 const runSingleCheck = Effect.fn("WorkspaceVerify.runCheck")(function* (
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
   cwd: string,
-  check: VerifyCommand,
+  check: ExecutableVerifyCommand,
   timeoutSeconds: number,
   envAllowlist?: ReadonlyArray<string>,
 ) {
+  const execCommand = check.execCommand ?? check.command;
   const run = Effect.scoped(
     Effect.gen(function* () {
-      const handle = yield* spawner.spawn(checkCommand(check.command, cwd, envAllowlist));
+      const handle = yield* spawner.spawn(checkCommand(execCommand, cwd, envAllowlist));
       const chunks = yield* handle.all.pipe(Stream.decodeText(), Stream.runCollect);
       const exitCode = yield* handle.exitCode;
       return { output: Arr.join(chunks, ""), exitCode: Number(exitCode) };
@@ -104,9 +109,9 @@ const isReadOnlyCheck = (check: VerifyCommand): boolean =>
   check.readonly ?? READ_ONLY_CHECK_NAMES.has(check.name);
 
 const groupExecutionBatches = (
-  checks: ReadonlyArray<VerifyCommand>,
-): ReadonlyArray<ReadonlyArray<VerifyCommand>> => {
-  const batches: Array<Array<VerifyCommand>> = [];
+  checks: ReadonlyArray<ExecutableVerifyCommand>,
+): ReadonlyArray<ReadonlyArray<ExecutableVerifyCommand>> => {
+  const batches: Array<Array<ExecutableVerifyCommand>> = [];
   for (const check of checks) {
     const previous = batches.at(-1);
     if (
@@ -126,7 +131,7 @@ const groupExecutionBatches = (
 export const executeChecks = Effect.fnUntraced(function* (params: {
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly cwd: string;
-  readonly checks: ReadonlyArray<VerifyCommand>;
+  readonly checks: ReadonlyArray<ExecutableVerifyCommand>;
   readonly timeoutSeconds: number;
   readonly failFast: boolean;
   readonly envAllowlist?: ReadonlyArray<string> | undefined;

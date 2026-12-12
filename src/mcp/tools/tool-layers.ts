@@ -1,5 +1,6 @@
 import { Layer } from "effect";
 
+import { BrowserManager } from "../../browser/manager";
 import { ShadowCheckpoint } from "../../git/shadow-checkpoint";
 import { LspManager } from "../../lsp/manager";
 import { ProcessManager } from "../../process/manager";
@@ -26,4 +27,5 @@ export const CodingToolDepsLayer = Layer.mergeAll(
   ShadowCheckpoint.layer,
   TaskStore.layer,
   LspManager.layer,
+  BrowserManager.layer,
 );

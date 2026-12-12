@@ -46,13 +46,22 @@ const syncFromDisk = Effect.fnUntraced(function* (
   deps: QueryDeps,
   session: LspServerSession,
   safePath: string,
-): Effect.fn.Return<{ readonly uri: string; readonly relPath: string }, LspError> {
+): Effect.fn.Return<
+  {
+    readonly uri: string;
+    readonly relPath: string;
+    readonly publishSeq: number;
+    readonly synced: boolean;
+  },
+  LspError
+> {
   const text = yield* deps.fs
     .readFileString(safePath, "utf8")
     .pipe(Effect.mapError((error) => LspError.make({ message: String(error) })));
   const uri = toFileUri(safePath);
   const languageId = languageIdForExtension(deps.pathService.extname(safePath));
-  yield* session.syncDocument({ uri, languageId, text, notifySave: false });
+  const publishSeq = session.capturePublishSeq(uri);
+  const synced = yield* session.syncDocument({ uri, languageId, text, notifySave: false });
   const relPath = Option.getOrElse(
     uriToRelativePath({
       uri,
@@ -61,7 +70,7 @@ const syncFromDisk = Effect.fnUntraced(function* (
     }),
     () => safePath,
   );
-  return { uri, relPath };
+  return { uri, relPath, publishSeq, synced };
 });
 
 const formatRange = (range: LspRange): string =>
@@ -164,8 +173,12 @@ export const makeDiagnosticsQuery = (deps: QueryDeps) =>
     safePath: string,
   ): Effect.fn.Return<string, LspError> {
     const session = yield* deps.requireSessionForFile(safePath);
-    const { uri, relPath } = yield* syncFromDisk(deps, session, safePath);
-    const lspDiags = yield* session.fetchDiagnostics({ uri, timeoutMs: REQUEST_TIMEOUT_MS });
+    const { uri, relPath, publishSeq, synced } = yield* syncFromDisk(deps, session, safePath);
+    const lspDiags = yield* session.fetchDiagnostics({
+      uri,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      ...(synced ? { sinceSeq: publishSeq } : {}),
+    });
     const oxlintDiags = deps.config.lspOxlint
       ? yield* runSingleFileOxlint({
           fs: deps.fs,

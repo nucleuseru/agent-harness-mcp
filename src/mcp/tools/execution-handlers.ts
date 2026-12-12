@@ -25,6 +25,12 @@ export interface ExecutionHandlerDeps {
   readonly checkpoints: Option.Option<ShadowCheckpointService>;
 }
 
+const toPrepareCommand = (sandbox: Option.Option<CommandSandboxService>) =>
+  sandbox.pipe(
+    Option.map((sb) => (cmd: string) => sb.prepareCommand(cmd)),
+    Option.getOrUndefined,
+  );
+
 const makeVerifyHandler = (deps: ExecutionHandlerDeps) =>
   deps.middleware.text(
     "verify",
@@ -34,7 +40,10 @@ const makeVerifyHandler = (deps: ExecutionHandlerDeps) =>
         pathService: deps.pathService,
         spawner: deps.spawner,
         guard: deps.guard,
-        options: input,
+        options: {
+          ...input,
+          prepareCommand: toPrepareCommand(deps.sandbox),
+        },
         envAllowlist: deps.envAllowlist,
       }).pipe(Effect.mapError(mapToolError("verify")));
     }),
@@ -53,10 +62,7 @@ const makeBashHandler = (deps: ExecutionHandlerDeps) =>
         command: input.command,
         timeoutSeconds: input.timeout ?? deps.defaultTimeoutSeconds,
         envAllowlist: deps.envAllowlist,
-        prepareCommand: deps.sandbox.pipe(
-          Option.map((sb) => (cmd: string) => sb.prepareCommand(cmd)),
-          Option.getOrUndefined,
-        ),
+        prepareCommand: toPrepareCommand(deps.sandbox),
       }).pipe(Effect.mapError(mapToolError("bash")));
     }),
   );

@@ -21,6 +21,7 @@ export interface ServerConfig {
   readonly allowedOrigins: ReadonlyArray<string>;
   readonly requireOrigin?: boolean | undefined;
   readonly sandbox?: boolean | undefined;
+  readonly allowExternalBrowser?: boolean | undefined;
 }
 
 const MCP_PROTOCOLS = [
@@ -109,6 +110,7 @@ const buildConfiguredRoutesLayer = (params: {
 export const makeMcpRoutesLayer = (config: ServerConfig) => {
   const loadedConfigLayer = WorkspaceConfig.layer(config.cwd, {
     sandboxEnabled: config.sandbox,
+    allowExternalBrowser: config.allowExternalBrowser,
   }).pipe(Layer.provide(NodeServices.layer));
 
   return Layer.unwrap(

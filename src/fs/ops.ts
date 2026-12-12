@@ -2,6 +2,7 @@ import {
   Array as Arr,
   Effect,
   type FileSystem,
+  Option,
   type Path,
   Predicate,
   Schema,
@@ -154,13 +155,17 @@ export const assertSafeFindPattern = (params: {
   return Effect.succeed(pattern);
 };
 
-const resolveRealPath = Effect.fn("WorkspaceGuard.resolveRealPath")(function* (params: {
+interface ResolvePathParams {
   readonly fs: FileSystem.FileSystem;
   readonly pathService: Path.Path;
   readonly rootRealPath: string;
   readonly targetPath: string;
   readonly options?: ResolvePathOptions | undefined;
-}): Effect.fn.Return<string, WorkspacePathError> {
+}
+
+const resolveRealPath = Effect.fn("WorkspaceGuard.resolveRealPath")(function* (
+  params: ResolvePathParams,
+): Effect.fn.Return<string, WorkspacePathError> {
   const { fs, pathService, rootRealPath, targetPath, options } = params;
   const candidate = pathService.resolve(rootRealPath, targetPath);
   if (!isLexicallyInside(pathService, rootRealPath, candidate)) {
@@ -219,26 +224,71 @@ const assertWritable = (params: {
 };
 
 /** @stability unstable */
-export const resolveContainedPath = Effect.fn("WorkspaceGuard.resolveContainedPath")(
-  function* (params: {
-    readonly fs: FileSystem.FileSystem;
-    readonly pathService: Path.Path;
-    readonly rootRealPath: string;
-    readonly targetPath: string;
-    readonly options?: ResolvePathOptions | undefined;
-  }): Effect.fn.Return<string, WorkspacePathError> {
-    const resolved = yield* resolveRealPath(params);
-    if (params.options?.intent === "write") {
-      const { pathService, rootRealPath, targetPath } = params;
-      const lexical = pathService.resolve(rootRealPath, targetPath);
+export const resolveContainedPath = Effect.fn("WorkspaceGuard.resolveContainedPath")(function* (
+  params: ResolvePathParams,
+): Effect.fn.Return<string, WorkspacePathError> {
+  const resolved = yield* resolveRealPath(params);
+  if (params.options?.intent === "write") {
+    const { pathService, rootRealPath, targetPath } = params;
+    const lexical = pathService.resolve(rootRealPath, targetPath);
+    yield* assertWritable({
+      pathService,
+      rootRealPath,
+      targetPath,
+      candidates: [lexical, resolved],
+      extraProtectedPaths: params.options.extraProtectedPaths,
+    });
+  }
+  return resolved;
+});
+
+/**
+ * Confines a mutable entry path by its real parent directory while keeping the leaf symlink entry
+ * un-dereferenced so move/delete operate on the link itself rather than its target.
+ *
+ * @stability unstable
+ */
+export const resolveContainedEntryPath = Effect.fn("WorkspaceGuard.resolveContainedEntryPath")(
+  function* (params: ResolvePathParams): Effect.fn.Return<string, WorkspacePathError> {
+    const { fs, pathService, rootRealPath, targetPath, options } = params;
+    const candidate = pathService.resolve(rootRealPath, targetPath);
+    if (!isLexicallyInside(pathService, rootRealPath, candidate)) {
+      return yield* WorkspacePathError.make({
+        path: targetPath,
+        root: rootRealPath,
+        message: `Path '${targetPath}' escapes workspace root '${rootRealPath}'`,
+      });
+    }
+    if (candidate === rootRealPath) {
+      return rootRealPath;
+    }
+    const parentReal = yield* resolveRealPath({
+      fs,
+      pathService,
+      rootRealPath,
+      targetPath: pathService.dirname(candidate),
+      options: { allowMissingLeaf: options?.allowMissingLeaf ?? false },
+    });
+    const entryPath = pathService.join(parentReal, pathService.basename(candidate));
+    if (options?.allowMissingLeaf !== true) {
+      yield* fs
+        .lstat(entryPath)
+        .pipe(Effect.mapError((error) => toWorkspaceError({ rootRealPath, targetPath, error })));
+    }
+    if (options?.intent === "write") {
+      const realTarget = yield* fs.realPath(entryPath).pipe(Effect.option);
       yield* assertWritable({
         pathService,
         rootRealPath,
         targetPath,
-        candidates: [lexical, resolved],
-        extraProtectedPaths: params.options.extraProtectedPaths,
+        candidates: [
+          candidate,
+          entryPath,
+          ...(Option.isSome(realTarget) ? [realTarget.value] : []),
+        ],
+        extraProtectedPaths: options.extraProtectedPaths,
       });
     }
-    return resolved;
+    return entryPath;
   },
 );

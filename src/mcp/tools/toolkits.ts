@@ -2,6 +2,7 @@ import { Layer } from "effect";
 import { Toolkit } from "effect/ai";
 
 import { toMcpContentBlocks } from "./agent-tool-adapter";
+import { BrowserToolkit, BrowserToolkitLayer } from "./browser-handlers";
 import { CodeIntelToolkit, CodeIntelToolkitLayer } from "./code-intel-handlers";
 import { ProcessToolkit, ProcessToolkitLayer } from "./process-handlers";
 import {
@@ -34,6 +35,7 @@ export const CodingToolkit = Toolkit.merge(
   CodeIntelToolkit,
   WriteToolkit,
   ProcessToolkit,
+  BrowserToolkit,
 );
 
 /** @stability unstable */
@@ -50,6 +52,7 @@ export const CodingToolkitHandlersLayer = Layer.mergeAll(
   CodeIntelToolkitLayer,
   WriteToolkitLayer,
   ProcessToolkitLayer,
+  BrowserToolkitLayer,
 );
 
 /** @stability unstable */

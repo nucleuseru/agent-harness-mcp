@@ -16,7 +16,7 @@ const ConfigJson = Schema.fromJsonString(Schema.Unknown);
 const writeEvalConfig = Effect.fnUntraced(function* (dir: string, taskAnchorEnabled: boolean) {
   const encoded = yield* Schema.encodeEffect(ConfigJson)({
     taskAnchor: { enabled: taskAnchorEnabled, cadence: 2 },
-    lsp: { enabled: true, oxlint: false, postEditTimeoutMs: 1500 },
+    lsp: { enabled: true, oxlint: true, postEditTimeoutMs: 1500 },
   }).pipe(Effect.mapError((error) => EvalError.make({ message: formatUnknownError(error) })));
   yield* writeWorkspaceFile(dir, ".harness/config.json", `${encoded}\n`);
 });

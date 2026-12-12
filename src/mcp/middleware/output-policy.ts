@@ -23,6 +23,9 @@ export const TOOL_OUTPUT_POLICIES: Readonly<Record<string, OutputPolicy>> = {
   git_inspect: { maxBytes: 16 * KIB, strategy: "head" },
   workspace_checkpoint: { maxBytes: 16 * KIB, strategy: "head" },
   code_intel: { maxBytes: 16 * KIB, strategy: "head" },
+  browser_open: { maxBytes: 16 * KIB, strategy: "head" },
+  browser_act: { maxBytes: 16 * KIB, strategy: "head" },
+  browser_snapshot: { maxBytes: 16 * KIB, strategy: "head" },
 };
 
 export type CleanText = (text: string) => string;

@@ -30,9 +30,16 @@ const workspaceInfoResourceLayer = Layer.unwrap(
   ),
 );
 
-const MULTIMODAL_CONTENT_MAPPERS = {
+const READ_ONLY_CONTENT_MAPPERS = {
   read: toMcpContentBlocks,
   read_many: toMcpContentBlocks,
+} as const;
+
+const CODING_CONTENT_MAPPERS = {
+  ...READ_ONLY_CONTENT_MAPPERS,
+  browser_open: toMcpContentBlocks,
+  browser_act: toMcpContentBlocks,
+  browser_snapshot: toMcpContentBlocks,
 } as const;
 
 /**
@@ -48,14 +55,14 @@ export const makeWorkspaceRegistrations = <E>(params: {
   if (params.readOnly) {
     const sharedDeps = ReadOnlyToolDepsLayer.pipe(Layer.provideMerge(params.baseLayer));
     const toolkitReg = McpServer.toolkit(ReadOnlyToolkit, {
-      content: MULTIMODAL_CONTENT_MAPPERS,
+      content: READ_ONLY_CONTENT_MAPPERS,
     }).pipe(Layer.provide(ReadOnlyToolkitHandlersLayer));
     return Layer.mergeAll(toolkitReg, workspaceInfoResourceLayer).pipe(Layer.provide(sharedDeps));
   }
 
   const sharedDeps = CodingToolDepsLayer.pipe(Layer.provideMerge(params.baseLayer));
   const toolkitReg = McpServer.toolkit(CodingToolkit, {
-    content: MULTIMODAL_CONTENT_MAPPERS,
+    content: CODING_CONTENT_MAPPERS,
   }).pipe(Layer.provide(CodingToolkitHandlersLayer));
   return Layer.mergeAll(toolkitReg, workspaceInfoResourceLayer).pipe(Layer.provide(sharedDeps));
 };

@@ -103,6 +103,7 @@ const collectSkillsFromRoot = Effect.fnUntraced(function* (
   }
 
   const found: Array<SkillSummary> = [];
+  const visited = new Set<string>([safeRootOption.value]);
   const queue: Array<string> = [safeRootOption.value];
 
   while (queue.length > 0 && found.length < MAX_SKILLS) {
@@ -124,7 +125,12 @@ const collectSkillsFromRoot = Effect.fnUntraced(function* (
     }
 
     const children = yield* collectChildSkillDirs(pathService, guard, current, dirents);
-    queue.push(...children);
+    for (const child of children) {
+      if (!visited.has(child)) {
+        visited.add(child);
+        queue.push(child);
+      }
+    }
   }
 
   return found;

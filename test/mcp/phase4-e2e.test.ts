@@ -253,6 +253,16 @@ const testMiddlewareAndTraces = Effect.fn("Phase4E2E.middlewareAndTraces")(funct
   expect(blockedBash.content[0]?.text).toContain("deniedPatterns");
 
   yield* assertTraceLogWritten(dir);
+
+  const blockedVerify = yield* callTool({
+    handler: app.handler,
+    id: 8,
+    name: "verify",
+    args: { commands: [{ name: "bad", command: "echo forbidden_cmd" }] },
+    sessionId,
+  });
+  expect(blockedVerify.isError).toBe(true);
+  expect(blockedVerify.content[0]?.text).toContain("deniedPatterns");
 });
 
 layer(NodeServices.layer, { excludeTestServices: true })(
