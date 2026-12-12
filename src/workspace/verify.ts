@@ -1,9 +1,18 @@
-import * as fs from "node:fs/promises";
+import {
+  Array as Arr,
+  Duration,
+  Effect,
+  type FileSystem,
+  Option,
+  Schema,
+  Stream,
+  String as Str,
+} from "effect";
+import { ChildProcess, type ChildProcessSpawner } from "effect/process";
 
-import { Duration, Effect, Option, Schema, Stream } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-
+import { formatUnknownError } from "../shared/errors";
 import type { WorkspaceGuard } from "./confinement";
+import { detectPackageManager } from "./context";
 
 const DEFAULT_TIMEOUT_SECONDS = 120;
 const MAX_OUTPUT_CHARS_PER_CHECK = 8000;
@@ -22,7 +31,7 @@ export type VerifyCommand = typeof VerifyCommandSchema.Type;
 const HarnessConfigSchema = Schema.Struct({
   verify: Schema.optional(
     Schema.Struct({
-      checks: Schema.optional(Schema.Array(VerifyCommandSchema)),
+      checks: Schema.Array(VerifyCommandSchema).pipe(Schema.optional),
       timeoutSeconds: Schema.optional(Schema.Number),
     }),
   ),
@@ -32,6 +41,9 @@ const PackageJsonScriptsSchema = Schema.Struct({
   packageManager: Schema.optional(Schema.String),
   scripts: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
+
+const HarnessConfigFromString = Schema.fromJsonString(HarnessConfigSchema);
+const PackageJsonScriptsFromString = Schema.fromJsonString(PackageJsonScriptsSchema);
 
 export interface VerifyOptions {
   readonly checks?: ReadonlyArray<string> | undefined;
@@ -50,49 +62,18 @@ interface CheckResult {
   readonly output: string;
 }
 
-const existsContained = (
-  guard: WorkspaceGuard["Service"],
-  relativePath: string,
-): Effect.Effect<boolean> =>
-  guard.resolveContainedPath(relativePath).pipe(
-    Effect.as(true),
-    Effect.catch(() => Effect.succeed(false)),
-  );
-
 const readContainedJson = <A>(
+  fs: FileSystem.FileSystem,
   guard: WorkspaceGuard["Service"],
   relativePath: string,
   schema: Schema.Decoder<A, never>,
 ): Effect.Effect<Option.Option<A>> =>
   guard.resolveContainedPath(relativePath).pipe(
-    Effect.flatMap((safePath) => Effect.tryPromise(() => fs.readFile(safePath, "utf8"))),
-    Effect.flatMap((raw) => Effect.try(() => JSON.parse(raw) as unknown)),
+    Effect.flatMap((safePath) => fs.readFileString(safePath, "utf8")),
     Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-    Effect.map(Option.some),
-    Effect.catch(() => Effect.succeed(Option.none())),
+    Effect.asSome,
+    Effect.orElseSucceed(() => Option.none<A>()),
   );
-
-const detectPackageManager = Effect.fnUntraced(function* (
-  guard: WorkspaceGuard["Service"],
-  declared: string | undefined,
-) {
-  const manager = declared?.split("@")[0];
-  if (manager !== undefined && manager.length > 0) {
-    return manager;
-  }
-  const lockfiles = [
-    ["pnpm-lock.yaml", "pnpm"],
-    ["yarn.lock", "yarn"],
-    ["bun.lock", "bun"],
-    ["bun.lockb", "bun"],
-  ] as const;
-  for (const [file, name] of lockfiles) {
-    if (yield* existsContained(guard, file)) {
-      return name;
-    }
-  }
-  return "npm";
-});
 
 const formatScriptCommand = (manager: string, script: string): string =>
   manager === "npm" ? `npm run ${script}` : `${manager} ${script}`;
@@ -110,9 +91,9 @@ const detectPackageChecks = (
 
   const detected: Array<VerifyCommand> = [];
   for (const group of preferredGroups) {
-    const found = group.find((name) => scripts[name] !== undefined);
-    if (found !== undefined) {
-      detected.push({ name: found, command: formatScriptCommand(manager, found) });
+    const found = Arr.findFirst(group, (name) => scripts[name] !== undefined);
+    if (Option.isSome(found)) {
+      detected.push({ name: found.value, command: formatScriptCommand(manager, found.value) });
     }
   }
 
@@ -126,11 +107,15 @@ const detectPackageChecks = (
   return detected;
 };
 
-const detectDefaultChecks = Effect.fnUntraced(function* (guard: WorkspaceGuard["Service"]) {
+const detectDefaultChecks = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  guard: WorkspaceGuard["Service"],
+) {
   const harnessConfig = yield* readContainedJson(
+    fs,
     guard,
     ".harness/config.json",
-    HarnessConfigSchema,
+    HarnessConfigFromString,
   );
   if (
     Option.isSome(harnessConfig) &&
@@ -143,12 +128,15 @@ const detectDefaultChecks = Effect.fnUntraced(function* (guard: WorkspaceGuard["
     };
   }
 
-  const pkg = yield* readContainedJson(guard, "package.json", PackageJsonScriptsSchema);
+  const pkg = yield* readContainedJson(fs, guard, "package.json", PackageJsonScriptsFromString);
   if (Option.isNone(pkg) || pkg.value.scripts === undefined) {
     return { checks: [] as ReadonlyArray<VerifyCommand>, defaultTimeoutSeconds: undefined };
   }
 
-  const manager = yield* detectPackageManager(guard, pkg.value.packageManager);
+  const manager = yield* detectPackageManager({
+    guard,
+    declaredPackageManager: pkg.value.packageManager,
+  });
   return {
     checks: detectPackageChecks(manager, pkg.value.scripts),
     defaultTimeoutSeconds: undefined,
@@ -156,11 +144,11 @@ const detectDefaultChecks = Effect.fnUntraced(function* (guard: WorkspaceGuard["
 });
 
 const trimTail = (text: string, maxChars: number): string => {
-  const trimmed = text.trim();
+  const trimmed = Str.trim(text);
   if (trimmed.length <= maxChars) {
     return trimmed;
   }
-  return `...[truncated ${trimmed.length - maxChars} chars]\n${trimmed.slice(trimmed.length - maxChars)}`;
+  return `...[truncated ${trimmed.length - maxChars} chars]\n${Str.slice(trimmed.length - maxChars)(trimmed)}`;
 };
 
 const runSingleCheck = Effect.fn("WorkspaceVerify.runCheck")(function* (
@@ -169,30 +157,25 @@ const runSingleCheck = Effect.fn("WorkspaceVerify.runCheck")(function* (
   check: VerifyCommand,
   timeoutSeconds: number,
 ) {
-  const startedAt = performance.now();
-
   const run = Effect.scoped(
     Effect.gen(function* () {
       const handle = yield* spawner.spawn(ChildProcess.make(check.command, { cwd, shell: true }));
       const chunks = yield* handle.all.pipe(Stream.decodeText(), Stream.runCollect);
       const exitCode = yield* handle.exitCode;
-      return { output: chunks.join(""), exitCode: Number(exitCode) };
+      return { output: Arr.join(chunks, ""), exitCode: Number(exitCode) };
     }),
   );
 
-  const outcome = yield* run.pipe(
-    Effect.timeoutOption(Duration.seconds(timeoutSeconds)),
-    Effect.catch((error) =>
-      Effect.succeed(
-        Option.some({
-          output: error instanceof Error ? error.message : String(error),
-          exitCode: 1,
-        }),
+  const [duration, outcome] = yield* Effect.timed(
+    run.pipe(
+      Effect.timeoutOption(Duration.seconds(timeoutSeconds)),
+      Effect.catch((error) =>
+        Effect.succeedSome({ output: formatUnknownError(error), exitCode: 1 }),
       ),
     ),
   );
 
-  const durationMs = Math.round(performance.now() - startedAt);
+  const durationMs = Math.round(Duration.toMillis(duration));
   if (Option.isNone(outcome)) {
     return {
       name: check.name,
@@ -223,22 +206,26 @@ const selectChecks = (
   }
   if (options.checks !== undefined && options.checks.length > 0) {
     const requested = new Set(options.checks);
-    const missing = options.checks.filter(
-      (name) => !detectedChecks.some((check) => check.name === name),
+    const missing = Arr.filter(
+      options.checks,
+      (name) => !Arr.some(detectedChecks, (check) => check.name === name),
     );
     if (missing.length > 0) {
-      const available = detectedChecks.map((check) => check.name).join(", ") || "(none)";
+      const available = Arr.join(
+        Arr.map(detectedChecks, (check) => check.name),
+        ", ",
+      );
       return Effect.fail(
-        new VerifyError({
-          message: `Unknown check(s): ${missing.join(", ")}. Available checks: ${available}`,
+        VerifyError.make({
+          message: `Unknown check(s): ${Arr.join(missing, ", ")}. Available checks: ${available || "(none)"}`,
         }),
       );
     }
-    return Effect.succeed(detectedChecks.filter((check) => requested.has(check.name)));
+    return Effect.succeed(Arr.filter(detectedChecks, (check) => requested.has(check.name)));
   }
   if (detectedChecks.length === 0) {
     return Effect.fail(
-      new VerifyError({
+      VerifyError.make({
         message:
           "No verification checks found. Add scripts to package.json, define .harness/config.json, or pass explicit commands.",
       }),
@@ -251,7 +238,7 @@ const formatVerifyReport = (
   results: ReadonlyArray<CheckResult>,
   includePassingOutput: boolean,
 ): string => {
-  const passedCount = results.filter((r) => r.status === "passed").length;
+  const passedCount = Arr.filter(results, (r) => r.status === "passed").length;
   const overall = passedCount === results.length ? "PASS" : "FAIL";
   const lines: Array<string> = [
     `Verification ${overall}: ${passedCount}/${results.length} check(s) passed.`,
@@ -271,15 +258,18 @@ const formatVerifyReport = (
       lines.push(`\n--- ${result.name} (${result.command}) ---\n${result.output || "(no output)"}`);
     }
   }
-  return lines.join("\n");
+  return Arr.join(lines, "\n");
 };
 
-export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(function* (
-  guard: WorkspaceGuard["Service"],
-  options: VerifyOptions,
-) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { checks: detectedChecks, defaultTimeoutSeconds } = yield* detectDefaultChecks(guard);
+/** @stability unstable */
+export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(function* (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
+  readonly guard: WorkspaceGuard["Service"];
+  readonly options: VerifyOptions;
+}) {
+  const { fs, spawner, guard, options } = params;
+  const { checks: detectedChecks, defaultTimeoutSeconds } = yield* detectDefaultChecks(fs, guard);
   const selectedChecks = yield* selectChecks(detectedChecks, options);
   const timeoutSeconds = Math.max(
     1,

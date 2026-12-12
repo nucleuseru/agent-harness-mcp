@@ -1,6 +1,14 @@
-import * as fs from "node:fs/promises";
-
-import { Duration, Effect, Option, Schema } from "effect";
+import {
+  Array as Arr,
+  Duration,
+  Effect,
+  FileSystem,
+  Option,
+  Order,
+  Record as Rec,
+  Schema,
+  String as Str,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import type { WorkspaceGuard } from "./confinement";
@@ -17,6 +25,8 @@ const PackageJsonSchema = Schema.Struct({
   packageManager: Schema.optional(Schema.String),
   scripts: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
+
+const PackageJsonFromString = Schema.fromJsonString(PackageJsonSchema);
 
 export interface PackageSummary {
   readonly name: string | undefined;
@@ -44,13 +54,14 @@ export interface WorkspaceSnapshot {
 }
 
 const readOptionalContainedText = (
+  fs: FileSystem.FileSystem,
   guard: WorkspaceGuard["Service"],
   relativePath: string,
 ): Effect.Effect<Option.Option<string>> =>
   guard.resolveContainedPath(relativePath).pipe(
-    Effect.flatMap((safePath) => Effect.tryPromise(() => fs.readFile(safePath, "utf8"))),
-    Effect.map(Option.some),
-    Effect.catch(() => Effect.succeed(Option.none())),
+    Effect.flatMap((safePath) => fs.readFileString(safePath, "utf8")),
+    Effect.asSome,
+    Effect.orElseSucceed(() => Option.none<string>()),
   );
 
 const existsContained = (
@@ -59,14 +70,16 @@ const existsContained = (
 ): Effect.Effect<boolean> =>
   guard.resolveContainedPath(relativePath).pipe(
     Effect.as(true),
-    Effect.catch(() => Effect.succeed(false)),
+    Effect.orElseSucceed(() => false),
   );
 
-const detectPackageManager = Effect.fnUntraced(function* (
-  guard: WorkspaceGuard["Service"],
-  declaredPackageManager: string | undefined,
-) {
-  const declared = declaredPackageManager?.split("@")[0];
+export const detectPackageManager = Effect.fnUntraced(function* (params: {
+  readonly guard: WorkspaceGuard["Service"];
+  readonly declaredPackageManager: string | undefined;
+}) {
+  const { guard, declaredPackageManager } = params;
+  const declared =
+    declaredPackageManager === undefined ? undefined : Str.split("@")(declaredPackageManager)[0];
   if (declared !== undefined && declared.length > 0) {
     return declared;
   }
@@ -84,55 +97,72 @@ const detectPackageManager = Effect.fnUntraced(function* (
   return "npm";
 });
 
-const readPackageSummary = Effect.fnUntraced(function* (guard: WorkspaceGuard["Service"]) {
-  const rawOption = yield* readOptionalContainedText(guard, "package.json");
+const readPackageSummary = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  guard: WorkspaceGuard["Service"],
+) {
+  const rawOption = yield* readOptionalContainedText(fs, guard, "package.json");
   if (Option.isNone(rawOption)) {
     return Option.none<PackageSummary>();
   }
 
-  const parsedOption = yield* Effect.try(() => JSON.parse(rawOption.value) as unknown).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(PackageJsonSchema)),
-    Effect.map(Option.some),
-    Effect.catch(() => Effect.succeed(Option.none())),
+  const parsedOption = yield* Schema.decodeEffect(PackageJsonFromString)(rawOption.value).pipe(
+    Effect.asSome,
+    Effect.orElseSucceed(() => Option.none<typeof PackageJsonSchema.Type>()),
   );
   if (Option.isNone(parsedOption)) {
     return Option.none<PackageSummary>();
   }
 
   const parsed = parsedOption.value;
-  const packageManager = yield* detectPackageManager(guard, parsed.packageManager);
-  const scripts = parsed.scripts === undefined ? [] : Object.keys(parsed.scripts).toSorted();
+  const packageManager = yield* detectPackageManager({
+    guard,
+    declaredPackageManager: parsed.packageManager,
+  });
+  const scripts =
+    parsed.scripts === undefined ? [] : Arr.sort(Rec.keys(parsed.scripts), Order.String);
 
   return Option.some<PackageSummary>({ name: parsed.name, packageManager, scripts });
 });
 
-const readTopLevelEntries = Effect.fnUntraced(function* (guard: WorkspaceGuard["Service"]) {
-  const entries = yield* Effect.tryPromise(() =>
-    fs.readdir(guard.rootRealPath, { withFileTypes: true }),
-  ).pipe(Effect.catch(() => Effect.succeed([])));
+const readTopLevelEntries = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  guard: WorkspaceGuard["Service"],
+) {
+  const entries = yield* fs
+    .readDirectoryEntries(guard.rootRealPath)
+    .pipe(Effect.orElseSucceed((): ReadonlyArray<FileSystem.DirectoryEntry> => []));
 
-  return entries
-    .filter((entry) => entry.name !== ".git" && entry.name !== "node_modules")
-    .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
-    .toSorted()
-    .slice(0, MAX_TOP_LEVEL_ENTRIES);
+  const visible = Arr.filter(
+    entries,
+    (entry) => entry.name !== ".git" && entry.name !== "node_modules",
+  );
+  const labels = Arr.map(visible, (entry) =>
+    entry.type === "Directory" ? `${entry.name}/` : entry.name,
+  );
+  return Arr.take(Arr.sort(labels, Order.String), MAX_TOP_LEVEL_ENTRIES);
 });
 
-const readContextFiles = Effect.fnUntraced(function* (guard: WorkspaceGuard["Service"]) {
+const readContextFiles = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  guard: WorkspaceGuard["Service"],
+) {
   const results: Array<ContextFileSummary> = [];
   for (const candidate of ["AGENTS.md", "CLAUDE.md"] as const) {
-    const textOption = yield* readOptionalContainedText(guard, candidate);
+    const textOption = yield* readOptionalContainedText(fs, guard, candidate);
     if (Option.isNone(textOption)) {
       continue;
     }
-    const trimmed = textOption.value.trim();
+    const trimmed = Str.trim(textOption.value);
     if (trimmed.length === 0) {
       continue;
     }
     const truncated = trimmed.length > MAX_CONTEXT_FILE_CHARS;
     results.push({
       relativePath: candidate,
-      content: truncated ? `${trimmed.slice(0, MAX_CONTEXT_FILE_CHARS)}\n...[truncated]` : trimmed,
+      content: truncated
+        ? `${Str.slice(0, MAX_CONTEXT_FILE_CHARS)(trimmed)}\n...[truncated]`
+        : trimmed,
       truncated,
     });
   }
@@ -146,8 +176,8 @@ const runGitQuery = (
 ): Effect.Effect<Option.Option<string>> =>
   spawner.string(ChildProcess.make("git", args, { cwd })).pipe(
     Effect.timeoutOption(GIT_TIMEOUT),
-    Effect.map(Option.map((value) => value.trim())),
-    Effect.catch(() => Effect.succeed(Option.none())),
+    Effect.map(Option.map((value) => Str.trim(value))),
+    Effect.orElseSucceed(() => Option.none<string>()),
   );
 
 const readGitSummary = Effect.fnUntraced(function* (guard: WorkspaceGuard["Service"]) {
@@ -170,20 +200,22 @@ const readGitSummary = Effect.fnUntraced(function* (guard: WorkspaceGuard["Servi
   const dirtyFiles =
     statusText.length === 0
       ? 0
-      : statusText.split("\n").filter((line) => line.trim().length > 0).length;
+      : Arr.filter(Str.split("\n")(statusText), (line) => Str.trim(line).length > 0).length;
 
   return Option.some<GitSummary>({ branch: branchOption.value, dirtyFiles });
 });
 
+/** @stability unstable */
 export const collectWorkspaceSnapshot = Effect.fn("WorkspaceContext.collect")(function* (
   guard: WorkspaceGuard["Service"],
 ) {
+  const fs = yield* FileSystem.FileSystem;
   const [topLevelEntries, git, pkg, contextFiles, skills] = yield* Effect.all(
     [
-      readTopLevelEntries(guard),
+      readTopLevelEntries(fs, guard),
       readGitSummary(guard),
-      readPackageSummary(guard),
-      readContextFiles(guard),
+      readPackageSummary(fs, guard),
+      readContextFiles(fs, guard),
       discoverWorkspaceSkills(guard),
     ],
     { concurrency: "unbounded" },
@@ -192,18 +224,20 @@ export const collectWorkspaceSnapshot = Effect.fn("WorkspaceContext.collect")(fu
   return { topLevelEntries, git, pkg, contextFiles, skills } satisfies WorkspaceSnapshot;
 });
 
-export const formatWorkspaceInstructions = (
-  options: { readonly cwd: string; readonly readOnly: boolean },
-  snapshot: WorkspaceSnapshot,
-): string => {
-  const modeNote = options.readOnly
+export const formatWorkspaceInstructions = (params: {
+  readonly cwd: string;
+  readonly readOnly: boolean;
+  readonly snapshot: WorkspaceSnapshot;
+}): string => {
+  const { cwd, readOnly, snapshot } = params;
+  const modeNote = readOnly
     ? "Running in READ-ONLY mode: read, read_many, grep, find, and ls are available."
-    : "Running in READ-WRITE mode: read, read_many, grep, find, ls, write, edit, multi_edit, move_file, delete_file, verify, and bash are available.";
+    : "Running in READ-WRITE mode: read, read_many, grep, find, ls, write, edit, multi_edit, move_file, delete_file, verify, bash, process_start, process_read, process_write, process_list, and process_stop are available.";
 
   const sections: Array<string> = [
-    `Local coding agent harness scoped to workspace: ${options.cwd}.`,
+    `Local coding agent harness scoped to workspace: ${cwd}.`,
     modeNote,
-    "All file tools are confined to the workspace root. Use read_many to batch reads, multi_edit for coordinated multi-file edits, and verify to run project checks in one call.",
+    "All file tools are confined to the workspace root. Use read_many to batch reads, multi_edit for coordinated multi-file edits, verify to run project checks in one call, and process_* tools for long-lived servers or interactive processes.",
   ];
 
   if (Option.isSome(snapshot.git)) {
@@ -216,26 +250,27 @@ export const formatWorkspaceInstructions = (
   if (Option.isSome(snapshot.pkg)) {
     const pkg = snapshot.pkg.value;
     const pkgLabel = pkg.name ?? "package.json";
-    const scriptList = pkg.scripts.length > 0 ? pkg.scripts.join(", ") : "(none)";
+    const scriptList = pkg.scripts.length > 0 ? Arr.join(pkg.scripts, ", ") : "(none)";
     sections.push(
       `Project: ${pkgLabel} | packageManager: ${pkg.packageManager} | scripts: ${scriptList}`,
     );
   }
 
   if (snapshot.topLevelEntries.length > 0) {
-    sections.push(`Top-level entries: ${snapshot.topLevelEntries.join(", ")}`);
+    sections.push(`Top-level entries: ${Arr.join(snapshot.topLevelEntries, ", ")}`);
   }
 
   if (snapshot.skills.length > 0) {
-    const skillLines = snapshot.skills.map(
+    const skillLines = Arr.map(
+      snapshot.skills,
       (skill) => `- ${skill.name}: ${skill.description} (use read on '${skill.relativePath}')`,
     );
-    sections.push(`Available workspace skills:\n${skillLines.join("\n")}`);
+    sections.push(`Available workspace skills:\n${Arr.join(skillLines, "\n")}`);
   }
 
   for (const file of snapshot.contextFiles) {
     sections.push(`Workspace guidance (${file.relativePath}):\n${file.content}`);
   }
 
-  return sections.join("\n\n");
+  return Arr.join(sections, "\n\n");
 };

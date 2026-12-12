@@ -1,7 +1,7 @@
 {
-  "name": "gemini-web-harness-mcp",
+  "name": "web-agent-harness",
   "version": "0.0.0",
-  "description": "Mcp that converts gemini web into an agent harness",
+  "description": "Web Agent Harness MCP server for agentic coding workflows",
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -14,7 +14,7 @@
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check",
-    "prepare": "effect-language-service patch"
+    "prepare": "effect-tsgo patch --typescript --oxlint"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.9.1",
@@ -22,11 +22,12 @@
     "effect": "^4.2.1"
   },
   "devDependencies": {
-    "@effect/language-service": "^0.87.5",
+    "@effect/tsgo": "0.76.2",
     "@effect/vitest": "^4.2.1",
     "esbuild": "^0.28.2",
     "oxfmt": "^0.82.0",
-    "oxlint": "^1.97.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

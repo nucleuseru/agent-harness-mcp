@@ -16,7 +16,7 @@ export const TextBlockSchema = Schema.Struct({
 
 export const ImageBlockSchema = Schema.Struct({
   type: Schema.Literal("image"),
-  data: Schema.String,
+  data: Schema.Uint8ArrayFromBase64,
   mimeType: Schema.String,
 });
 
@@ -126,6 +126,7 @@ export const LsParams = Schema.Struct({
   ),
 });
 
+/** @stability unstable */
 export const ReadTool = Tool.make("read", {
   description:
     "Read the contents of a text or image file inside the workspace. Returns native image content for supported image formats and supports line offset/limit for large text files.",
@@ -136,6 +137,7 @@ export const ReadTool = Tool.make("read", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true);
 
+/** @stability unstable */
 export const ReadManyTool = Tool.make("read_many", {
   description:
     "Read multiple files (text or images, with optional line offsets/limits) in a single call to reduce round-trips.",
@@ -146,6 +148,7 @@ export const ReadManyTool = Tool.make("read_many", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true);
 
+/** @stability unstable */
 export const GrepTool = Tool.make("grep", {
   description: "Search file contents for a pattern inside the workspace (respects .gitignore).",
   parameters: GrepParams,
@@ -155,6 +158,7 @@ export const GrepTool = Tool.make("grep", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true);
 
+/** @stability unstable */
 export const FindTool = Tool.make("find", {
   description: "Find files matching a glob pattern inside the workspace (respects .gitignore).",
   parameters: FindParams,
@@ -164,6 +168,7 @@ export const FindTool = Tool.make("find", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true);
 
+/** @stability unstable */
 export const LsTool = Tool.make("ls", {
   description: "List directory contents inside the workspace.",
   parameters: LsParams,
@@ -173,4 +178,5 @@ export const LsTool = Tool.make("ls", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true);
 
+/** @stability unstable */
 export const ReadOnlyToolkit = Toolkit.make(ReadTool, ReadManyTool, GrepTool, FindTool, LsTool);

@@ -1,44 +1,8 @@
 import { Schema } from "effect";
 import { Tool, Toolkit } from "effect/ai";
 
-import { VerifyCommandSchema } from "../workspace/verify";
-import {
-  FindParams,
-  FindTool,
-  GrepParams,
-  GrepTool,
-  ImageBlockSchema,
-  LsParams,
-  LsTool,
-  MultimodalResult,
-  type MultimodalResultType,
-  ReadManyParams,
-  ReadManyTool,
-  ReadOnlyToolkit,
-  ReadParams,
-  ReadTool,
-  TextBlockSchema,
-  ToolExecutionError,
-} from "./read-tool-definitions";
-
-export {
-  FindParams,
-  FindTool,
-  GrepParams,
-  GrepTool,
-  ImageBlockSchema,
-  LsParams,
-  LsTool,
-  MultimodalResult,
-  type MultimodalResultType,
-  ReadManyParams,
-  ReadManyTool,
-  ReadOnlyToolkit,
-  ReadParams,
-  ReadTool,
-  TextBlockSchema,
-  ToolExecutionError,
-};
+import { VerifyCommandSchema } from "../../workspace/verify";
+import { ToolExecutionError } from "./read-definitions";
 
 export const WriteParams = Schema.Struct({
   path: Schema.String.annotate({
@@ -159,6 +123,7 @@ export const BashParams = Schema.Struct({
   ),
 });
 
+/** @stability unstable */
 export const WriteTool = Tool.make("write", {
   description:
     "Create or overwrite a file inside the workspace. Creates parent directories if needed.",
@@ -169,6 +134,7 @@ export const WriteTool = Tool.make("write", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true);
 
+/** @stability unstable */
 export const EditTool = Tool.make("edit", {
   description:
     "Make precise, targeted edits to an existing file inside the workspace by replacing exact text.",
@@ -177,6 +143,7 @@ export const EditTool = Tool.make("edit", {
   failure: ToolExecutionError,
 }).annotate(Tool.Destructive, true);
 
+/** @stability unstable */
 export const MultiEditTool = Tool.make("multi_edit", {
   description:
     "Atomically validate and apply targeted text replacements across multiple files in one call, returning unified diffs. Rolls back if any write fails.",
@@ -185,6 +152,7 @@ export const MultiEditTool = Tool.make("multi_edit", {
   failure: ToolExecutionError,
 }).annotate(Tool.Destructive, true);
 
+/** @stability unstable */
 export const MoveFileTool = Tool.make("move_file", {
   description:
     "Move or rename a file or directory inside the workspace. Creates destination parent directories if needed.",
@@ -193,6 +161,7 @@ export const MoveFileTool = Tool.make("move_file", {
   failure: ToolExecutionError,
 }).annotate(Tool.Destructive, true);
 
+/** @stability unstable */
 export const DeleteFileTool = Tool.make("delete_file", {
   description:
     "Delete a file or directory inside the workspace. Requires recursive=true for directories and never allows deleting the workspace root.",
@@ -201,6 +170,7 @@ export const DeleteFileTool = Tool.make("delete_file", {
   failure: ToolExecutionError,
 }).annotate(Tool.Destructive, true);
 
+/** @stability unstable */
 export const VerifyTool = Tool.make("verify", {
   description:
     "Run project verification checks (typecheck, lint, format:check, test, or .harness/config.json / explicit commands) in a single call and return a structured pass/fail report.",
@@ -209,6 +179,7 @@ export const VerifyTool = Tool.make("verify", {
   failure: ToolExecutionError,
 }).annotate(Tool.OpenWorld, true);
 
+/** @stability unstable */
 export const BashTool = Tool.make("bash", {
   description: "Execute a bash command with working directory set to the workspace root.",
   parameters: BashParams,
@@ -218,12 +189,8 @@ export const BashTool = Tool.make("bash", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
-export const CodingToolkit = Toolkit.make(
-  ReadTool,
-  ReadManyTool,
-  GrepTool,
-  FindTool,
-  LsTool,
+/** @stability unstable */
+export const WriteToolkit = Toolkit.make(
   WriteTool,
   EditTool,
   MultiEditTool,

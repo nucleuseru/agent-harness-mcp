@@ -1,7 +1,3 @@
-import { constants } from "node:fs";
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
-
 import {
   detectSupportedImageMimeTypeFromFile,
   type EditOperations,
@@ -10,29 +6,21 @@ import {
   type ReadOperations,
   type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, FileSystem, Layer, Path } from "effect";
 
-import { WorkspacePathError } from "./errors";
 import {
   assertSafeFindPattern,
-  isEnoent,
   moveContainedPath,
   type MoveOptions,
   removeContainedPath,
   type RemoveOptions,
-  resolveContainedPathSync,
+  resolveContainedPath,
   type ResolvePathOptions,
   toWorkspaceError,
-} from "./fs-ops";
+} from "../fs/ops";
+import { WorkspacePathError } from "../shared/errors";
 
-export {
-  assertSafeFindPattern,
-  resolveContainedPathSync,
-  WorkspacePathError,
-  type MoveOptions,
-  type RemoveOptions,
-  type ResolvePathOptions,
-};
+export { WorkspacePathError, type MoveOptions, type RemoveOptions, type ResolvePathOptions };
 
 export interface ConfinedOperations {
   readonly read: ReadOperations;
@@ -42,135 +30,204 @@ export interface ConfinedOperations {
   readonly grep: GrepOperations;
 }
 
-type PathAsserter = (targetPath: string, options?: ResolvePathOptions) => Promise<string>;
+type PathAsserter = (
+  targetPath: string,
+  options?: ResolvePathOptions,
+) => Effect.Effect<string, WorkspacePathError>;
 
-const makeReadOperations = (assertPath: PathAsserter): ReadOperations => ({
-  readFile: async (absolutePath) => fs.readFile(await assertPath(absolutePath)),
-  access: async (absolutePath) => fs.access(await assertPath(absolutePath), constants.R_OK),
-  detectImageMimeType: async (absolutePath) =>
-    detectSupportedImageMimeTypeFromFile(await assertPath(absolutePath)),
+type PromiseRunner = <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
+
+const makeReadOperations = (
+  assertPath: PathAsserter,
+  fs: FileSystem.FileSystem,
+  rootRealPath: string,
+  runPromise: PromiseRunner,
+): ReadOperations => ({
+  readFile: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(
+        Effect.flatMap((safePath) => fs.readFile(safePath)),
+        Effect.map((bytes) => Buffer.from(bytes)),
+      ),
+    ),
+  access: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(
+        Effect.flatMap((safePath) => fs.access(safePath, { readable: true })),
+      ),
+    ),
+  detectImageMimeType: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(
+        Effect.flatMap((safePath) =>
+          Effect.tryPromise({
+            try: () => detectSupportedImageMimeTypeFromFile(safePath),
+            catch: (error) => toWorkspaceError({ rootRealPath, targetPath: absolutePath, error }),
+          }),
+        ),
+      ),
+    ),
 });
 
-const makeWriteOperations = (assertPath: PathAsserter): WriteOperations => ({
-  writeFile: async (absolutePath, content) => {
-    const safePath = await assertPath(absolutePath, { allowMissingLeaf: true });
-    await fs.writeFile(safePath, content, "utf8");
-  },
-  mkdir: async (dir) => {
-    const safeDir = await assertPath(dir, { allowMissingLeaf: true });
-    await fs.mkdir(safeDir, { recursive: true });
-  },
+const makeWriteOperations = (
+  assertPath: PathAsserter,
+  fs: FileSystem.FileSystem,
+  runPromise: PromiseRunner,
+): WriteOperations => ({
+  writeFile: (absolutePath, content) =>
+    runPromise(
+      assertPath(absolutePath, { allowMissingLeaf: true }).pipe(
+        Effect.flatMap((safePath) => fs.writeFileString(safePath, content)),
+      ),
+    ),
+  mkdir: (dir) =>
+    runPromise(
+      assertPath(dir, { allowMissingLeaf: true }).pipe(
+        Effect.flatMap((safeDir) => fs.makeDirectory(safeDir, { recursive: true })),
+      ),
+    ),
 });
 
-const makeEditOperations = (assertPath: PathAsserter): EditOperations => ({
-  readFile: async (absolutePath) => fs.readFile(await assertPath(absolutePath)),
-  writeFile: async (absolutePath, content) => {
-    const safePath = await assertPath(absolutePath, { allowMissingLeaf: true });
-    await fs.writeFile(safePath, content, "utf8");
-  },
-  access: async (absolutePath) =>
-    fs.access(await assertPath(absolutePath), constants.R_OK | constants.W_OK),
+const makeEditOperations = (
+  assertPath: PathAsserter,
+  fs: FileSystem.FileSystem,
+  runPromise: PromiseRunner,
+): EditOperations => ({
+  readFile: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(
+        Effect.flatMap((safePath) => fs.readFile(safePath)),
+        Effect.map((bytes) => Buffer.from(bytes)),
+      ),
+    ),
+  writeFile: (absolutePath, content) =>
+    runPromise(
+      assertPath(absolutePath, { allowMissingLeaf: true }).pipe(
+        Effect.flatMap((safePath) => fs.writeFileString(safePath, content)),
+      ),
+    ),
+  access: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(
+        Effect.flatMap((safePath) => fs.access(safePath, { readable: true, writable: true })),
+      ),
+    ),
 });
 
-const makeLsOperations = (assertPath: PathAsserter): LsOperations => ({
-  exists: async (absolutePath) => {
-    const safePath = await assertPath(absolutePath, { allowMissingLeaf: true });
-    try {
-      await fs.access(safePath);
-      return true;
-    } catch (error) {
-      if (isEnoent(error)) {
-        return false;
-      }
-      throw error;
-    }
-  },
-  stat: async (absolutePath) => fs.stat(await assertPath(absolutePath)),
-  readdir: async (absolutePath) => fs.readdir(await assertPath(absolutePath)),
+const makeLsOperations = (
+  assertPath: PathAsserter,
+  fs: FileSystem.FileSystem,
+  runPromise: PromiseRunner,
+): LsOperations => ({
+  exists: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath, { allowMissingLeaf: true }).pipe(
+        Effect.flatMap((safePath) => fs.exists(safePath)),
+      ),
+    ),
+  stat: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(
+        Effect.flatMap((safePath) => fs.stat(safePath)),
+        Effect.map((info) => ({ isDirectory: () => info.type === "Directory" })),
+      ),
+    ),
+  readdir: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(Effect.flatMap((safePath) => fs.readDirectory(safePath))),
+    ),
 });
 
-const makeGrepOperations = (assertPath: PathAsserter): GrepOperations => ({
-  isDirectory: async (absolutePath) =>
-    (await fs.stat(await assertPath(absolutePath))).isDirectory(),
+const makeGrepOperations = (
+  assertPath: PathAsserter,
+  fs: FileSystem.FileSystem,
+  runPromise: PromiseRunner,
+): GrepOperations => ({
+  isDirectory: (absolutePath) =>
+    runPromise(
+      assertPath(absolutePath).pipe(
+        Effect.flatMap((safePath) => fs.stat(safePath)),
+        Effect.map((info) => info.type === "Directory"),
+      ),
+    ),
 });
 
-export const createConfinedOperations = (rootRealPath: string): ConfinedOperations => {
+const createConfinedOperations = (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly pathService: Path.Path;
+  readonly rootRealPath: string;
+  readonly runPromise: PromiseRunner;
+}): ConfinedOperations => {
+  const { fs, pathService, rootRealPath, runPromise } = params;
   const assertPath: PathAsserter = (targetPath, options) =>
-    resolveContainedPathSync(rootRealPath, targetPath, options);
+    resolveContainedPath({ fs, pathService, rootRealPath, targetPath, options });
 
   return {
-    read: makeReadOperations(assertPath),
-    write: makeWriteOperations(assertPath),
-    edit: makeEditOperations(assertPath),
-    ls: makeLsOperations(assertPath),
-    grep: makeGrepOperations(assertPath),
+    read: makeReadOperations(assertPath, fs, rootRealPath, runPromise),
+    write: makeWriteOperations(assertPath, fs, runPromise),
+    edit: makeEditOperations(assertPath, fs, runPromise),
+    ls: makeLsOperations(assertPath, fs, runPromise),
+    grep: makeGrepOperations(assertPath, fs, runPromise),
   };
 };
 
 const makeWorkspaceGuardService = Effect.fn("WorkspaceGuard.make")(function* (cwd: string) {
-  const rootRealPath = yield* Effect.tryPromise({
-    try: () => fs.realpath(path.resolve(cwd)),
-    catch: (error) =>
-      new WorkspacePathError({
+  const fs = yield* FileSystem.FileSystem;
+  const pathService = yield* Path.Path;
+  const runtimeContext = yield* Effect.context<never>();
+  const runPromise: PromiseRunner = Effect.runPromiseWith(runtimeContext);
+
+  const rootRealPath = yield* fs.realPath(pathService.resolve(cwd)).pipe(
+    Effect.mapError((error) =>
+      WorkspacePathError.make({
         path: cwd,
         root: cwd,
         message: `Failed to resolve workspace root '${cwd}': ${String(error)}`,
       }),
-  });
+    ),
+  );
 
-  const operations = createConfinedOperations(rootRealPath);
-
-  const resolveContainedPath = Effect.fn("WorkspaceGuard.resolveContainedPath")(function* (
-    targetPath: string,
-    options?: ResolvePathOptions,
-  ) {
-    return yield* Effect.tryPromise({
-      try: () => resolveContainedPathSync(rootRealPath, targetPath, options),
-      catch: (error) => toWorkspaceError(rootRealPath, targetPath, error),
-    });
-  });
-
-  const assertFindPattern = Effect.fn("WorkspaceGuard.assertFindPattern")(function* (
-    pattern: string,
-  ) {
-    return yield* Effect.try({
-      try: () => assertSafeFindPattern(rootRealPath, pattern),
-      catch: (error) => toWorkspaceError(rootRealPath, pattern, error),
-    });
-  });
+  const operations = createConfinedOperations({ fs, pathService, rootRealPath, runPromise });
 
   return WorkspaceGuard.of({
     rootRealPath,
     operations,
-    resolveContainedPath,
-    assertFindPattern,
+    resolveContainedPath: (targetPath, options) =>
+      resolveContainedPath({ fs, pathService, rootRealPath, targetPath, options }),
+    assertFindPattern: (pattern) => assertSafeFindPattern({ pathService, rootRealPath, pattern }),
     movePath: (sourcePath, destinationPath, options) =>
-      moveContainedPath(rootRealPath, sourcePath, destinationPath, options),
-    removePath: (targetPath, options) => removeContainedPath(rootRealPath, targetPath, options),
+      moveContainedPath({ fs, pathService, rootRealPath, sourcePath, destinationPath, options }),
+    removePath: (targetPath, options) =>
+      removeContainedPath({ fs, pathService, rootRealPath, targetPath, options }),
   });
 });
 
-export class WorkspaceGuard extends Context.Service<
-  WorkspaceGuard,
-  {
-    readonly rootRealPath: string;
-    readonly operations: ConfinedOperations;
-    readonly resolveContainedPath: (
-      targetPath: string,
-      options?: ResolvePathOptions,
-    ) => Effect.Effect<string, WorkspacePathError>;
-    readonly assertFindPattern: (pattern: string) => Effect.Effect<string, WorkspacePathError>;
-    readonly movePath: (
-      sourcePath: string,
-      destinationPath: string,
-      options?: MoveOptions,
-    ) => Effect.Effect<{ readonly from: string; readonly to: string }, WorkspacePathError>;
-    readonly removePath: (
-      targetPath: string,
-      options?: RemoveOptions,
-    ) => Effect.Effect<string, WorkspacePathError>;
-  }
->()("gemini-web-harness-mcp/workspace/WorkspaceGuard") {
-  static readonly layer = (cwd: string): Layer.Layer<WorkspaceGuard, WorkspacePathError> =>
+export interface WorkspaceGuardService {
+  readonly rootRealPath: string;
+  readonly operations: ConfinedOperations;
+  readonly resolveContainedPath: (
+    targetPath: string,
+    options?: ResolvePathOptions,
+  ) => Effect.Effect<string, WorkspacePathError>;
+  readonly assertFindPattern: (pattern: string) => Effect.Effect<string, WorkspacePathError>;
+  readonly movePath: (
+    sourcePath: string,
+    destinationPath: string,
+    options?: MoveOptions,
+  ) => Effect.Effect<{ readonly from: string; readonly to: string }, WorkspacePathError>;
+  readonly removePath: (
+    targetPath: string,
+    options?: RemoveOptions,
+  ) => Effect.Effect<string, WorkspacePathError>;
+}
+
+/** @stability unstable */
+export class WorkspaceGuard extends Context.Service<WorkspaceGuard, WorkspaceGuardService>()(
+  "web-agent-harness/workspace/confinement/WorkspaceGuard",
+) {
+  /** @stability unstable */
+  static readonly layer = (
+    cwd: string,
+  ): Layer.Layer<WorkspaceGuard, WorkspacePathError, FileSystem.FileSystem | Path.Path> =>
     Layer.effect(WorkspaceGuard, makeWorkspaceGuardService(cwd));
 }

@@ -1,8 +1,14 @@
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-
-import { Layer } from "effect";
+import {
+  Array as Arr,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Predicate,
+  Schema,
+  String as Str,
+} from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 
 import { makeMcpRoutesLayer, type ServerConfig } from "../../src/mcp/server";
@@ -19,7 +25,7 @@ export interface ToolCallResultPayload {
   readonly content: ReadonlyArray<McpContentBlock>;
 }
 
-interface JsonRpcResponse {
+export interface JsonRpcResponse {
   readonly jsonrpc: string;
   readonly id: number;
   readonly result?: unknown;
@@ -28,102 +34,153 @@ interface JsonRpcResponse {
 
 export type WebHandler = (request: Request) => Promise<Response>;
 
+const UnknownFromJsonString = Schema.fromJsonString(Schema.Unknown);
+
 const ONE_PIXEL_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-export const makeConfig = (cwd: string, readOnly = false): ServerConfig => ({
-  cwd,
+export const makeConfig = (params: {
+  readonly cwd: string;
+  readonly readOnly?: boolean;
+}): ServerConfig => ({
+  cwd: params.cwd,
   host: "127.0.0.1",
   port: 3000,
   path: "/mcp",
-  readOnly,
+  readOnly: params.readOnly ?? false,
   allowedOrigins: ["https://gemini.google.com"],
 });
 
-export const createTestApp = (config: ServerConfig) =>
-  HttpRouter.toWebHandler(makeMcpRoutesLayer(config).pipe(Layer.provide(HttpServer.layerServices)));
+/** @stability unstable */
+export const acquireTestApp = (config: ServerConfig) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(
+        makeMcpRoutesLayer(config).pipe(Layer.provide(HttpServer.layerServices)),
+      ),
+    ),
+    (app) => Effect.promise(() => app.dispose()),
+  );
 
-export const postMcp = async (
-  handler: WebHandler,
-  body: unknown,
-  sessionId?: string | null,
-): Promise<{ readonly response: Response; readonly json: JsonRpcResponse }> => {
+export const postMcp = Effect.fn("McpTestClient.postMcp")(function* (params: {
+  readonly handler: WebHandler;
+  readonly body: unknown;
+  readonly sessionId?: string | null;
+  readonly origin?: string;
+}) {
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
     "mcp-protocol-version": "2025-11-25",
   };
-  if (typeof sessionId === "string") {
-    headers["mcp-session-id"] = sessionId;
+  if (Predicate.isString(params.sessionId)) {
+    headers["mcp-session-id"] = params.sessionId;
+  }
+  if (Predicate.isString(params.origin)) {
+    headers["origin"] = params.origin;
   }
 
-  const response = await handler(
-    new Request("http://localhost/mcp", { method: "POST", headers, body: JSON.stringify(body) }),
+  const encodedBody = yield* Schema.encodeEffect(UnknownFromJsonString)(params.body);
+  const response = yield* Effect.promise(() =>
+    params.handler(
+      new Request("http://localhost/mcp", { method: "POST", headers, body: encodedBody }),
+    ),
   );
-  const text = await response.text();
-  const dataLine = text.split("\n").find((line) => line.startsWith("data: "));
-  const payload = dataLine === undefined ? text : dataLine.slice("data: ".length);
-  return { response, json: JSON.parse(payload) as JsonRpcResponse };
-};
-
-export const initializeSession = async (handler: WebHandler) => {
-  const { response, json } = await postMcp(handler, {
-    jsonrpc: "2.0",
-    id: 1,
-    method: "initialize",
-    params: {
-      protocolVersion: "2025-11-25",
-      capabilities: {},
-      clientInfo: { name: "test-client", version: "1.0.0" },
-    },
+  const text = yield* Effect.promise(() => response.text());
+  const dataLine = Arr.findFirst(Str.split("\n")(text), Str.startsWith("data: "));
+  const payload = Option.match(dataLine, {
+    onNone: () => text,
+    onSome: (line) => Str.slice("data: ".length)(line),
   });
+  const parsed = yield* Schema.decodeEffect(UnknownFromJsonString)(payload);
+  return { response, json: parsed as JsonRpcResponse };
+});
+
+export const initializeSession = Effect.fn("McpTestClient.initializeSession")(function* (params: {
+  readonly handler: WebHandler;
+  readonly origin?: string;
+}) {
+  const { response, json } = yield* postMcp({
+    handler: params.handler,
+    body: {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "test-client", version: "1.0.0" },
+      },
+    },
+    ...(params.origin === undefined ? {} : { origin: params.origin }),
+  });
+  const resultObj =
+    Predicate.isObject(json.result) && "instructions" in json.result
+      ? (json.result as { readonly instructions?: unknown })
+      : undefined;
   return {
+    response,
     sessionId: response.headers.get("mcp-session-id"),
-    instructions: (json.result as { instructions?: string }).instructions ?? "",
+    instructions: Predicate.isString(resultObj?.instructions) ? resultObj.instructions : "",
   };
-};
+});
 
-export const callTool = async (
-  handler: WebHandler,
-  id: number,
-  name: string,
-  args: Record<string, unknown>,
-  sessionId: string | null,
-): Promise<ToolCallResultPayload> => {
-  const { json } = await postMcp(
-    handler,
-    { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } },
-    sessionId,
-  );
+export const callTool = Effect.fn("McpTestClient.callTool")(function* (params: {
+  readonly handler: WebHandler;
+  readonly id: number;
+  readonly name: string;
+  readonly args: Record<string, unknown>;
+  readonly sessionId: string | null;
+}) {
+  const { json } = yield* postMcp({
+    handler: params.handler,
+    body: {
+      jsonrpc: "2.0",
+      id: params.id,
+      method: "tools/call",
+      params: { name: params.name, arguments: params.args },
+    },
+    sessionId: params.sessionId,
+  });
   return json.result as ToolCallResultPayload;
-};
+});
 
-export const createPhase1Fixture = async () => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), "gwh-phase1-"));
-  const workspaceDir = path.join(base, "workspace");
-  const outsideDir = path.join(base, "outside");
-  await fs.mkdir(path.join(workspaceDir, ".agents", "skills", "demo-skill"), { recursive: true });
-  await fs.mkdir(outsideDir, { recursive: true });
-  await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Follow strict Effect patterns.\n");
-  await fs.writeFile(
-    path.join(workspaceDir, ".agents", "skills", "demo-skill", "SKILL.md"),
+/** @stability unstable */
+export const createPhase1Fixture = Effect.fn("McpTestClient.createPhase1Fixture")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const pathService = yield* Path.Path;
+  const base = yield* fs.makeTempDirectoryScoped({ prefix: "gwh-phase1-" });
+  const workspaceDir = pathService.join(base, "workspace");
+  const outsideDir = pathService.join(base, "outside");
+
+  yield* fs.makeDirectory(pathService.join(workspaceDir, ".agents", "skills", "demo-skill"), {
+    recursive: true,
+  });
+  yield* fs.makeDirectory(outsideDir, { recursive: true });
+  yield* fs.writeFileString(
+    pathService.join(workspaceDir, "AGENTS.md"),
+    "Follow strict Effect patterns.\n",
+  );
+  yield* fs.writeFileString(
+    pathService.join(workspaceDir, ".agents", "skills", "demo-skill", "SKILL.md"),
     "---\nname: demo-skill\ndescription: Demo skill description\n---\n# Demo\n",
   );
-  await fs.writeFile(
-    path.join(workspaceDir, "package.json"),
-    JSON.stringify({
-      name: "demo-workspace",
-      packageManager: "pnpm@10.0.0",
-      scripts: { lint: "node -e \"console.log('lint ok')\"", test: 'node -e "process.exit(1)"' },
-    }),
+
+  const packageJson = yield* Schema.encodeEffect(UnknownFromJsonString)({
+    name: "demo-workspace",
+    packageManager: "pnpm@10.0.0",
+    scripts: { lint: "node -e \"console.log('lint ok')\"", test: 'node -e "process.exit(1)"' },
+  });
+  yield* fs.writeFileString(pathService.join(workspaceDir, "package.json"), packageJson);
+  yield* fs.writeFileString(pathService.join(workspaceDir, "a.txt"), "one\ntwo\nthree\n");
+  yield* fs.writeFileString(pathService.join(workspaceDir, "b.txt"), "hello world\n");
+  const pixelBytes = yield* Schema.decodeEffect(Schema.Uint8ArrayFromBase64)(ONE_PIXEL_PNG_BASE64);
+  yield* fs.writeFile(pathService.join(workspaceDir, "pixel.png"), pixelBytes);
+  yield* fs.writeFileString(pathService.join(outsideDir, "secret.txt"), "outside-secret\n");
+  yield* fs.symlink(
+    pathService.join(outsideDir, "secret.txt"),
+    pathService.join(workspaceDir, "leak.txt"),
   );
-  await fs.writeFile(path.join(workspaceDir, "a.txt"), "one\ntwo\nthree\n");
-  await fs.writeFile(path.join(workspaceDir, "b.txt"), "hello world\n");
-  await fs.writeFile(
-    path.join(workspaceDir, "pixel.png"),
-    Buffer.from(ONE_PIXEL_PNG_BASE64, "base64"),
-  );
-  await fs.writeFile(path.join(outsideDir, "secret.txt"), "outside-secret\n");
-  await fs.symlink(path.join(outsideDir, "secret.txt"), path.join(workspaceDir, "leak.txt"));
+
   return { base, workspaceDir, outsideDir };
-};
+});

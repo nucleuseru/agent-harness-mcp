@@ -1,5 +1,5 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Path, Schema, String as Str } from "effect";
 import { Command, Flag } from "effect/cli";
 
 import { makeHttpServerLayer, type ServerConfig } from "./mcp/server";
@@ -14,15 +14,15 @@ const PortSchema = Schema.FiniteFromString.pipe(
 const McpPathSchema = Schema.String.pipe(Schema.check(Schema.isStartingWith("/")));
 
 const normalizePath = (value: string): `/${string}` =>
-  value.startsWith("/") ? (value as `/${string}`) : `/${value}`;
+  Str.startsWith("/")(value) ? (value as `/${string}`) : `/${value}`;
 
 const cli = Command.make(
-  "gemini-web-harness-mcp",
+  "web-agent-harness",
   {
     cwd: Flag.String("cwd").pipe(
       Flag.withAlias("C"),
       Flag.withDescription("Workspace root directory to confine tools to"),
-      Flag.withDefault(process.cwd()),
+      Flag.withDefault("."),
     ),
     port: Flag.String("port").pipe(
       Flag.withAlias("p"),
@@ -53,8 +53,9 @@ const cli = Command.make(
     ),
   },
   Effect.fn("cli.run")(function* (args) {
+    const pathService = yield* Path.Path;
     const config: ServerConfig = {
-      cwd: args.cwd,
+      cwd: pathService.resolve(args.cwd),
       host: args.host,
       port: args.port,
       path: normalizePath(args.path),
@@ -64,16 +65,16 @@ const cli = Command.make(
     };
 
     yield* Effect.logInfo(
-      `Starting gemini-web-harness-mcp in ${config.readOnly ? "read-only" : "read-write"} mode`,
+      `Starting Web Agent Harness in ${config.readOnly ? "read-only" : "read-write"} mode`,
     );
     yield* Effect.logInfo(`Workspace root: ${config.cwd}`);
     yield* Effect.logInfo(`MCP endpoint: http://${config.host}:${config.port}${config.path}`);
 
-    yield* Layer.launch(makeHttpServerLayer(config));
+    return yield* Layer.launch(makeHttpServerLayer(config));
   }),
 ).pipe(
   Command.withDescription(
-    "Streamable HTTP MCP server turning Gemini Web into a coding agent harness",
+    "Streamable HTTP MCP server providing Web Agent Harness coding workflows",
   ),
 );
 

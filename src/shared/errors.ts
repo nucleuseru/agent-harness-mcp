@@ -8,3 +8,6 @@ export class WorkspacePathError extends Schema.TaggedError<WorkspacePathError>()
     message: Schema.String,
   },
 ) {}
+
+export const formatUnknownError = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);

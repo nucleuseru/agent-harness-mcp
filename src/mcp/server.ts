@@ -1,3 +1,4 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import { createServer } from "node:http";
 
 import { NodeHttpServer, NodeServices } from "@effect/platform-node";
@@ -5,6 +6,7 @@ import { Effect, Layer } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
+import { ProcessManager } from "../process/manager";
 import { WorkspaceGuard } from "../workspace/confinement";
 import { collectWorkspaceSnapshot, formatWorkspaceInstructions } from "../workspace/context";
 import {
@@ -13,7 +15,7 @@ import {
   ReadOnlyToolkit,
   ReadOnlyToolkitLayer,
   toMcpContentBlocks,
-} from "./tools";
+} from "./tools/toolkits";
 
 export interface ServerConfig {
   readonly cwd: string;
@@ -29,33 +31,41 @@ const multimodalContentMappers = {
   read_many: toMcpContentBlocks,
 };
 
-const makeToolkitRegistrations = (config: ServerConfig) => {
-  const workspaceLayer = WorkspaceGuard.layer(config.cwd);
-  return config.readOnly
+const makeToolkitRegistrations = (
+  config: ServerConfig,
+  workspaceLayer: ReturnType<typeof WorkspaceGuard.layer>,
+) =>
+  config.readOnly
     ? McpServer.toolkit(ReadOnlyToolkit, { content: multimodalContentMappers }).pipe(
         Layer.provide(ReadOnlyToolkitLayer),
         Layer.provide(workspaceLayer),
+        Layer.provide(NodeServices.layer),
       )
     : McpServer.toolkit(CodingToolkit, { content: multimodalContentMappers }).pipe(
         Layer.provide(CodingToolkitLayer),
+        Layer.provide(ProcessManager.layer),
         Layer.provide(workspaceLayer),
         Layer.provide(NodeServices.layer),
       );
-};
 
-export const makeMcpRoutesLayer = (config: ServerConfig) =>
-  Layer.unwrap(
+/** @stability unstable */
+export const makeMcpRoutesLayer = (config: ServerConfig) => {
+  const workspaceLayer = WorkspaceGuard.layer(config.cwd);
+  const baseLayer = Layer.provideMerge(workspaceLayer, NodeServices.layer);
+
+  return Layer.unwrap(
     Effect.gen(function* () {
-      const workspaceLayer = WorkspaceGuard.layer(config.cwd);
-      const snapshot = yield* Effect.gen(function* () {
-        const guard = yield* WorkspaceGuard;
-        return yield* collectWorkspaceSnapshot(guard);
-      }).pipe(Effect.provide(workspaceLayer), Effect.provide(NodeServices.layer));
+      const guard = yield* WorkspaceGuard;
+      const snapshot = yield* collectWorkspaceSnapshot(guard);
 
       const mcpLayer = McpServer.layerHttp({
-        name: "gemini-web-harness-mcp",
+        name: "Web Agent Harness",
         version: "0.0.0",
-        instructions: formatWorkspaceInstructions(config, snapshot),
+        instructions: formatWorkspaceInstructions({
+          cwd: config.cwd,
+          readOnly: config.readOnly,
+          snapshot,
+        }),
         path: config.path,
         protocols: [
           McpProtocol.v2025_11_25,
@@ -65,8 +75,8 @@ export const makeMcpRoutesLayer = (config: ServerConfig) =>
         ],
         allowedOrigins: config.allowedOrigins,
         allowSessionTermination: true,
-        registrations: makeToolkitRegistrations(config),
-      });
+        registrations: makeToolkitRegistrations(config, workspaceLayer),
+      }).pipe(Layer.provide(baseLayer));
 
       const healthLayer = HttpRouter.add(
         "GET",
@@ -81,7 +91,8 @@ export const makeMcpRoutesLayer = (config: ServerConfig) =>
 
       return Layer.mergeAll(mcpLayer, healthLayer);
     }),
-  );
+  ).pipe(Layer.provide(baseLayer));
+};
 
 const KEEP_ALIVE_TIMEOUT_MS = 65_000;
 const HEADERS_TIMEOUT_MS = 70_000;
@@ -94,6 +105,7 @@ const createConfiguredServer = () => {
   return server;
 };
 
+/** @stability unstable */
 export const makeHttpServerLayer = (config: ServerConfig) =>
   HttpRouter.serve(makeMcpRoutesLayer(config)).pipe(
     Layer.provide(
