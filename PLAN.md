@@ -18,6 +18,7 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
   - Keep MCP `instructions` static and lean, preserve deterministic `tools/list` ordering, and set `allowSubscriptions: false` so idle `2026-07-28` keepalive streams and mid-session list notifications do not churn caches or tunnels.
   - Consolidate related operations under `action` unions to stay within a **≤ 24-tool ceiling** across Phases 1–5 (avoiding the latency and cost regressions of 30+ tool catalogs).
 - **Code Style & Lint Gate:** `oxlint` enforces **max 300 lines per file**, **max 50 lines per function**, `consistent-type-imports` (no inline `import()` types), `no-explicit-any`, `no-non-null-assertion`, and `no-array-callback-reference`. Split modules proactively.
+- **Task-Adherence & Low-Noise Steering:** Active task reminders and drift guards must stay silent when no `.harness/tasks.json` exists, emit terse (≤ 250 bytes) notices inside the single coalesced text block only at concrete thresholds (every N mutating calls, failed `verify`, or cross-file unverified-edit streaks), and never trigger mid-session MCP list churn.
 
 ---
 
@@ -139,23 +140,36 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
    - **`git_inspect`** (read-only): `action: "status" | "diff" | "log"` with clean truncation and no shell-escaping pitfalls.
    - **`workspace_checkpoint`** (read-write): `action: "create" | "list" | "diff" | "restore"`.
 3. **Unified Policy Config & Opt-In OS Sandboxing (`src/workspace/config.ts`, `src/workspace/sandbox.ts`)**
-   - Expand `.harness/config.json` into one typed Effect `Schema` covering `verify`, `bash` (`deniedPatterns`, `defaultTimeoutSeconds`, `envAllowlist`), `sandbox` (`enabled`, `allowedDomains`, `denyRead`), `browser` (`allowedHosts`), `protectedPaths`, `lsp`, and `context.extraFiles`.
+   - Expand `.harness/config.json` into one typed Effect `Schema` covering `verify`, `bash` (`deniedPatterns`, `defaultTimeoutSeconds`, `envAllowlist`), `sandbox` (`enabled`, `allowedDomains`, `denyRead`), `browser` (`allowedHosts`), `protectedPaths`, `taskAnchor` (`enabled`, `cadence`), `lsp`, and `context.extraFiles`.
    - Integrate optional `@anthropic-ai/sandbox-runtime` (`SandboxManager.wrapWithSandbox()`) behind `--sandbox` / `.harness/config.json`, enforcing `failIfUnavailable: true` and `allowUnsandboxedCommands: false` on `bash` and `process_start` (logging `getLinuxGlobPatternWarnings()` at startup). Keep regex `bash.deniedPatterns` as a fast typo guardrail.
-4. **Live Workspace Context Refresh (`workspace_info` + MCP Resource)**
-   - Expose **`workspace_info`** (read-only tool + MCP Resource) returning live git status/branch, scripts, active managed processes, recent checkpoints, and `.harness/` continuity status so long-lived or stateless `2026-07-28` sessions stay current without restarting the server or churning startup `instructions`.
+4. **Live Workspace Context & Structured Task Store (`src/workspace/tasks.ts`, `workspace_info` + MCP Resource)**
+   - Standardize durable continuity files under `.harness/` (pulled forward from Phase 5):
+     - `.harness/tasks.json` — Effect `Schema`-validated plan (`{ goal, scopePaths?: string[], tasks: [{ id, title, status: "pending" | "in_progress" | "done" | "blocked", verify?: string }] }`), written atomically via `FileSystem`.
+     - `.harness/progress.md` — append-only session handoff log (timestamped entries capped on read to the recent tail).
+   - Expose **`workspace_info`** (tool + MCP Resource) using an `action` union to stay within the 24-tool ceiling:
+     - `action: "snapshot"` (available in `--read-only` and read-write modes): returns live git status/branch, scripts, active managed processes, recent checkpoints, pending `.harness/tasks.json` items, and `.harness/progress.md` tail so long-lived or new chats resume in one call without restarting the server or churning startup `instructions`.
+     - `action: "task_set" | "task_update" | "progress_append"` (read-write mode only; omitted from `ReadOnlyToolkit`): typed mutations for setting the goal/checklist, updating item statuses, and appending handoff notes without hand-editing raw JSON.
    - Support one-time nested subtree `AGENTS.md` injection when `read`/`edit` first enters a subdirectory containing its own `AGENTS.md`.
+5. **In-Session Task Anchoring & Cross-File Drift Guard (`src/mcp/middleware/task-anchor.ts`, `src/mcp/middleware/loop-guard.ts`, `src/mcp/middleware/tool-middleware.ts`)**
+   - **Cross-file unverified-edit tracking (`LoopGuard`):** Extend `LoopState` with `unverifiedEdits` and `editedFilesSinceVerify` across `edit`, `multi_edit`, and `write`. In addition to the existing 4-edits-to-one-file streak, emit a Tier 1 steering nudge after **6 mutating file calls across any files** with no intervening passing `verify` (resetting on a passing `verify`).
+   - **Optional scope-drift notice (`LoopGuard` + `TaskAnchor`):** When `.harness/tasks.json` declares `scopePaths`, append a non-blocking `[Task scope]` notice if a mutating file tool touches a path outside those prefixes.
+   - **Periodic goal recitation (`TaskAnchor` wired into `ToolMiddleware`):** Keep a `Ref`-backed counter of mutating calls since the last reminder. When `.harness/tasks.json` exists with `in_progress` or `pending` items, append a compact **≤ 250-byte `[Active task]` footer** inside the coalesced text block (a) every **8 mutating tool calls** (configurable via `.harness/config.json`) or (b) immediately after a failing `verify`. Emit nothing when no task file exists or all tasks are `done`.
+   - Expose `taskAnchor.enabled` and `taskAnchor.cadence` in `.harness/config.json` (Deliverable 3) so anchoring can be tuned or toggled for A/B evals.
 
 ### Acceptance Criteria
 
 - Shadow Git checkpoints create, diff, and restore edits without modifying `git stash list` or `git log` in the workspace repo.
 - `--sandbox` blocks reads of `~/.ssh` and unauthorized egress from `bash` and fails closed when sandbox dependencies are unavailable.
 - `.harness/traces/YYYY-MM-DD.jsonl` records every tool call with redacted args and byte counts; OTLP layer initializes cleanly when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured.
+- Calling `edit`/`write`/`multi_edit` across 6+ distinct files without a passing `verify` appends a cross-file verification nudge, and a passing `verify` resets the counter.
+- With `.harness/tasks.json` populated via `workspace_info`, `ToolMiddleware` appends a ≤ 250-byte `[Active task]` footer inside the single coalesced text block on the 8th mutating call and after a failed `verify`; with no `.harness/tasks.json`, zero extra text is emitted.
+- In `--read-only` mode, `workspace_info` exposes only `action: "snapshot"` and rejects task mutations.
 
 ---
 
-## 6. Phase 5: TypeScript 7 Native LSP, Continuity Artifacts & Empirical Evals
+## 6. Phase 5: TypeScript 7 Native LSP, Evidence Artifacts & Empirical Evals
 
-**Goal:** Close the loop from "tool server" to an Antigravity-class coding harness with sub-second post-edit type diagnostics, cross-chat continuity artifacts, and a reproducible benchmark suite that validates every future harness change. **(Adds 1 consolidated tool; cumulative total: 24.)**
+**Goal:** Close the loop from "tool server" to an Antigravity-class coding harness with sub-second post-edit type diagnostics, evidence artifacts, and a reproducible benchmark suite that validates every future harness change. **(Adds 1 consolidated tool; cumulative total: 24.)**
 
 ### Deliverables
 
@@ -163,27 +177,24 @@ Transform Web Agent Harness (`web-agent-harness`) into a high-capability, empiri
    - Spawn `node_modules/.bin/tsc --lsp --stdio` (leveraging the installed `typescript: ^7.0.2` Go-native compiler, plus configurable servers from `.harness/config.json`) lazily inside a `Layer.scoped` `LspManager`.
    - **Automatic post-edit diagnostics:** After `edit`, `multi_edit`, or `write` modifies a supported file, send `didChange`/`didSave`, wait up to 500–800 ms (non-blocking) for `publishDiagnostics` (plus optional single-file `oxlint`), and append **only newly introduced errors/warnings** directly to the tool response.
    - Expose **`code_intel`** (read-only): consolidated tool with `action: "outline" | "definition" | "references" | "diagnostics" | "workspace_symbols" | "repo_map"`.
-2. **`.harness/` Continuity Artifacts**
-   - Standardize optional durable artifacts under `.harness/`:
-     - `.harness/tasks.json` (structured acceptance/task checklist—less prone to accidental overwrites than free-form Markdown).
-     - `.harness/progress.md` (append-only session handoff log).
-     - `.harness/artifacts/` (saved verification reports, shadow-git diffs, and Playwright evidence PNGs).
-   - Surface pending tasks and recent progress tail automatically in `workspace_info` so a brand-new Gemini Web chat resumes multi-hour work in one call.
+2. **Evidence Artifacts (`.harness/artifacts/`)**
+   - Build on Phase 4's `.harness/tasks.json` and `.harness/progress.md` by standardizing `.harness/artifacts/` for saved verification reports, shadow-git diffs, and Playwright evidence PNGs, linked by relative path from task/progress entries for 0-token handoffs.
 3. **Empirical Local Eval Suite (`eval/`)**
-   - Maintain 10–15 reproducible local tasks running ephemeral temp workspaces against `web-agent-harness`: multi-file TypeScript refactors, failing-test fixes, Effect v4 / `oxlint` compliance, background dev-server + Playwright UI debugging, and confinement/prompt-injection red-team probes.
-   - Score every harness iteration from `.harness/traces/*.jsonl` across four metrics: **deterministic test pass rate**, **tool calls per solve**, **edit/tool retry rate**, and **total MCP bytes returned**. Prune any harness prompt or tool abstraction that does not earn its token budget.
+   - Maintain 10–15 reproducible local tasks running ephemeral temp workspaces against `web-agent-harness`: multi-file TypeScript refactors, failing-test fixes, Effect v4 / `oxlint` compliance, background dev-server + Playwright UI debugging, multi-step scoped feature tasks, and confinement/prompt-injection red-team probes.
+   - Score every harness iteration from `.harness/traces/*.jsonl` across six metrics: **deterministic test pass rate**, **tool calls per solve**, **edit/tool retry rate**, **total MCP bytes returned**, **scope-creep rate** (edits outside declared task scope), and **unverified-stop rate** (runs ending with dirty edits and no passing `verify`).
+   - Run A/B evals with `taskAnchor.enabled` on vs. off and prune any prompt, reminder, or tool abstraction that does not improve solve rate or reduce retries enough to earn its token budget.
 
 ---
 
 ## 7. Tool-Surface Budget Summary
 
-| Stage                                   | Added Tools                                                                                                                                                 | Cumulative Count |
-| :-------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------: |
-| **Phases 1–2 (Shipped)**                | 5 read (`read`, `read_many`, `grep`, `find`, `ls`) + 5 write (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`) + `verify`, `bash` + 5 `process_*` |      **17**      |
-| **Phase 2.5 (Shipped)**                 | 0 (upgrades existing tools in place with middleware, loop guard, spill, fingerprints, protected paths, lossless bash/verify)                                |      **17**      |
-| **Phase 3 (Playwright Browser)**        | `browser_open`, `browser_act`, `browser_snapshot`                                                                                                           |      **20**      |
-| **Phase 4 (Git, Checkpoints, Context)** | `git_inspect`, `workspace_checkpoint`, `workspace_info`                                                                                                     |      **23**      |
-| **Phase 5 (TS 7 LSP & Repo Map)**       | `code_intel`                                                                                                                                                |      **24**      |
+| Stage                                           | Added Tools                                                                                                                                                 | Cumulative Count |
+| :---------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------: |
+| **Phases 1–2 (Shipped)**                        | 5 read (`read`, `read_many`, `grep`, `find`, `ls`) + 5 write (`write`, `edit`, `multi_edit`, `move_file`, `delete_file`) + `verify`, `bash` + 5 `process_*` |      **17**      |
+| **Phase 2.5 (Shipped)**                         | 0 (upgrades existing tools in place with middleware, loop guard, spill, fingerprints, protected paths, lossless bash/verify)                                |      **17**      |
+| **Phase 3 (Playwright Browser)**                | `browser_open`, `browser_act`, `browser_snapshot`                                                                                                           |      **20**      |
+| **Phase 4 (Git, Checkpoints, Context & Tasks)** | `git_inspect`, `workspace_checkpoint`, `workspace_info` _(snapshot + task/progress actions)_                                                                |      **23**      |
+| **Phase 5 (TS 7 LSP & Repo Map)**               | `code_intel`                                                                                                                                                |      **24**      |
 
 ---
 
