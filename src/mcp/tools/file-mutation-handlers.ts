@@ -1,7 +1,8 @@
 import { createEditTool, createWriteTool } from "@earendil-works/pi-coding-agent";
-import { Effect, type FileSystem, type Path } from "effect";
+import { Effect, type FileSystem, Option, type Path } from "effect";
 
 import { applyAtomicMultiEdit } from "../../fs/multi-edit";
+import type { ShadowCheckpointService } from "../../git/shadow-checkpoint";
 import type { WorkspaceGuard } from "../../workspace/confinement";
 import type { FileFingerprints } from "../../workspace/file-fingerprints";
 import type { ToolMiddleware } from "../middleware/tool-middleware";
@@ -21,13 +22,23 @@ interface MutationDeps {
   readonly pathService: Path.Path;
   readonly middleware: ToolMiddleware["Service"];
   readonly fingerprints: FileFingerprints["Service"];
+  readonly checkpoints: Option.Option<ShadowCheckpointService>;
 }
+
+const maybeAutoCheckpoint = (
+  checkpoints: Option.Option<ShadowCheckpointService>,
+  reason: string,
+): Effect.Effect<void> =>
+  Option.isSome(checkpoints)
+    ? checkpoints.value.autoCheckpoint(reason).pipe(Effect.asVoid)
+    : Effect.void;
 
 const makePathMutationHandlers = ({
   guard,
   pathService,
   middleware: mw,
   fingerprints,
+  checkpoints,
 }: MutationDeps) => ({
   move_file: mw.text(
     "move_file",
@@ -43,6 +54,7 @@ const makePathMutationHandlers = ({
   delete_file: mw.text(
     "delete_file",
     Effect.fn("McpTools.delete_file")(function* (params: typeof DeleteFileParams.Type) {
+      yield* maybeAutoCheckpoint(checkpoints, `delete_file ${params.path}`);
       const deleted = yield* guard
         .removePath(params.path, { recursive: params.recursive ?? false })
         .pipe(Effect.mapError(mapToolError("delete_file")));
@@ -109,6 +121,7 @@ export const makeFileMutationHandlers = (deps: MutationDeps) => {
     multi_edit: mw.text(
       "multi_edit",
       Effect.fn("McpTools.multi_edit")(function* (params: typeof MultiEditParams.Type) {
+        yield* maybeAutoCheckpoint(deps.checkpoints, `multi_edit (${params.files.length} file(s))`);
         return yield* applyAtomicMultiEdit({
           fs,
           pathService,

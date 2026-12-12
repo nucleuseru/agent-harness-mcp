@@ -1,32 +1,55 @@
 import { Layer } from "effect";
 import { Toolkit } from "effect/ai";
 
-import { ProcessManager } from "../../process/manager";
-import { FileFingerprints } from "../../workspace/file-fingerprints";
-import { ToolMiddleware } from "../middleware/tool-middleware";
 import { toMcpContentBlocks } from "./agent-tool-adapter";
 import { ProcessToolkit, ProcessToolkitLayer } from "./process-handlers";
-import { ReadOnlyToolkit, ReadOnlyToolkitLayer, ToolExecutionError } from "./read-handlers";
+import {
+  ReadOnlyToolkit as CoreReadOnlyToolkit,
+  ReadOnlyToolkitLayer as CoreReadOnlyToolkitLayer,
+  ToolExecutionError,
+} from "./read-handlers";
+import { CodingToolDepsLayer, ReadOnlyToolDepsLayer } from "./tool-layers";
+import {
+  CodingWorkspaceToolkit,
+  CodingWorkspaceToolkitLayer,
+  ReadOnlyWorkspaceToolkit,
+  ReadOnlyWorkspaceToolkitLayer,
+} from "./workspace-handlers";
 import { WriteToolkit, WriteToolkitLayer } from "./write-handlers";
 
-export { ReadOnlyToolkit, toMcpContentBlocks, ToolExecutionError };
+export { toMcpContentBlocks, ToolExecutionError };
 
 /** @stability unstable */
-export const CodingToolkit = Toolkit.merge(ReadOnlyToolkit, WriteToolkit, ProcessToolkit);
+export const ReadOnlyToolkit = Toolkit.merge(CoreReadOnlyToolkit, ReadOnlyWorkspaceToolkit);
 
 /** @stability unstable */
-export const ProvidedReadOnlyToolkitLayer = ReadOnlyToolkitLayer.pipe(
-  Layer.provide(ToolMiddleware.layer),
-  Layer.provide(FileFingerprints.layer),
+export const CodingToolkit = Toolkit.merge(
+  CoreReadOnlyToolkit,
+  CodingWorkspaceToolkit,
+  WriteToolkit,
+  ProcessToolkit,
 );
 
 /** @stability unstable */
-export const ProvidedCodingToolkitLayer = Layer.mergeAll(
-  ReadOnlyToolkitLayer,
+export const ReadOnlyToolkitHandlersLayer = Layer.mergeAll(
+  CoreReadOnlyToolkitLayer,
+  ReadOnlyWorkspaceToolkitLayer,
+);
+
+/** @stability unstable */
+export const CodingToolkitHandlersLayer = Layer.mergeAll(
+  CoreReadOnlyToolkitLayer,
+  CodingWorkspaceToolkitLayer,
   WriteToolkitLayer,
   ProcessToolkitLayer,
-).pipe(
-  Layer.provide(ToolMiddleware.layer),
-  Layer.provide(FileFingerprints.layer),
-  Layer.provide(ProcessManager.layer),
+);
+
+/** @stability unstable */
+export const ProvidedReadOnlyToolkitLayer = ReadOnlyToolkitHandlersLayer.pipe(
+  Layer.provide(ReadOnlyToolDepsLayer),
+);
+
+/** @stability unstable */
+export const ProvidedCodingToolkitLayer = CodingToolkitHandlersLayer.pipe(
+  Layer.provide(CodingToolDepsLayer),
 );

@@ -2,6 +2,7 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Path, Schema, String as Str } from "effect";
 import { Command, Flag } from "effect/cli";
 
+import { makeCliLoggerLayer } from "./mcp/logging";
 import { makeHttpServerLayer, type ServerConfig } from "./mcp/server";
 
 const DEFAULT_ALLOWED_ORIGINS = ["https://gemini.google.com"] as const;
@@ -44,7 +45,9 @@ const cli = Command.make(
     ),
     readOnly: Flag.Boolean("read-only").pipe(
       Flag.withAlias("r"),
-      Flag.withDescription("Expose only read-only tools (read, read_many, grep, find, ls)"),
+      Flag.withDescription(
+        "Expose only read-only tools (read, read_many, grep, find, ls, git_inspect, workspace_info)",
+      ),
       Flag.withDefault(false),
     ),
     allowedOrigins: Flag.String("allowed-origin").pipe(
@@ -59,6 +62,23 @@ const cli = Command.make(
       ),
       Flag.withDefault(false),
     ),
+    sandbox: Flag.Boolean("sandbox").pipe(
+      Flag.withDescription(
+        "Enable fail-closed OS command sandboxing via @anthropic-ai/sandbox-runtime",
+      ),
+      Flag.withDefault(false),
+    ),
+    quiet: Flag.Boolean("quiet").pipe(
+      Flag.withAlias("q"),
+      Flag.withDescription("Suppress info/debug logs (errors only to stderr)"),
+      Flag.withDefault(false),
+    ),
+    logLevel: Flag.String("log-level").pipe(
+      Flag.withDescription(
+        "Minimum stderr log level (all, trace, debug, info, warn, error, fatal, none)",
+      ),
+      Flag.withDefault("info"),
+    ),
   },
   Effect.fn("cli.run")(function* (args) {
     const pathService = yield* Path.Path;
@@ -71,15 +91,22 @@ const cli = Command.make(
       allowedOrigins:
         args.allowedOrigins.length > 0 ? args.allowedOrigins : DEFAULT_ALLOWED_ORIGINS,
       requireOrigin: args.requireOrigin,
+      sandbox: args.sandbox,
     };
 
-    yield* Effect.logInfo(
-      `Starting Web Agent Harness in ${config.readOnly ? "read-only" : "read-write"} mode`,
-    );
-    yield* Effect.logInfo(`Workspace root: ${config.cwd}`);
-    yield* Effect.logInfo(`MCP endpoint: http://${config.host}:${config.port}${config.path}`);
+    const runServer = Effect.gen(function* () {
+      yield* Effect.logInfo(
+        `Starting Web Agent Harness in ${config.readOnly ? "read-only" : "read-write"} mode`,
+      );
+      yield* Effect.logInfo(`Workspace root: ${config.cwd}`);
+      yield* Effect.logInfo(`MCP endpoint: http://${config.host}:${config.port}${config.path}`);
+      return yield* Layer.launch(makeHttpServerLayer(config));
+    });
 
-    return yield* Layer.launch(makeHttpServerLayer(config));
+    return yield* runServer.pipe(
+      // @effect-diagnostics-next-line strictEffectProvide:off
+      Effect.provide(makeCliLoggerLayer({ quiet: args.quiet, logLevel: args.logLevel })),
+    );
   }),
 ).pipe(
   Command.withDescription(

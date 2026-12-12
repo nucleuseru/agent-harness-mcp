@@ -36,6 +36,38 @@ const editCall = (n: number, path: string) => ({
   rootRealPath: "/repo",
 });
 
+const testCrossFileNudge = Effect.fn("LoopGuard.crossFile")(function* () {
+  const guard = yield* makeLoopGuard;
+  for (let index = 1; index <= 5; index += 1) {
+    const res = yield* guard.record({
+      tool: index % 2 === 0 ? "write" : "edit",
+      args: { path: `src/f${index}.ts`, n: index },
+      output: "ok",
+      failed: false,
+      rootRealPath: "/repo",
+    });
+    expect(res.level).toBe("none");
+  }
+  const sixth = yield* guard.record({
+    tool: "multi_edit",
+    args: { files: [{ path: "src/f6.ts", edits: [] }] },
+    output: "ok",
+    failed: false,
+    rootRealPath: "/repo",
+  });
+  expect(sixth.level).toBe("nudge");
+  expect(sixth.message).toContain("6 file edits across 6 file(s)");
+
+  yield* guard.record({
+    tool: "verify",
+    args: {},
+    output: "Verification PASS: 1/1 check(s) passed.",
+    failed: false,
+  });
+  const afterVerify = yield* guard.record(editCall(7, "src/f7.ts"));
+  expect(afterVerify.level).toBe("none");
+});
+
 layer(NodeServices.layer, { excludeTestServices: true })("LoopGuard", (scopedIt) => {
   scopedIt.effect("nudges at 3 identical calls, breaks at 5, and exempts polling", () =>
     Effect.gen(function* () {
@@ -70,6 +102,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("LoopGuard", (scopedIt)
       });
       expect((yield* guard.record(editCall(5, "src/a.ts"))).level).toBe("none");
     }),
+  );
+
+  scopedIt.effect("nudges after 6 edits across distinct files and resets on passing verify", () =>
+    testCrossFileNudge(),
   );
 });
 

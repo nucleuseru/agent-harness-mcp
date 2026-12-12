@@ -157,10 +157,17 @@ const createConfinedOperations = (params: {
   readonly pathService: Path.Path;
   readonly rootRealPath: string;
   readonly runPromise: PromiseRunner;
+  readonly extraProtectedPaths: ReadonlyArray<string>;
 }): ConfinedOperations => {
-  const { fs, pathService, rootRealPath, runPromise } = params;
+  const { fs, pathService, rootRealPath, runPromise, extraProtectedPaths } = params;
   const assertPath: PathAsserter = (targetPath, options) =>
-    resolveContainedPath({ fs, pathService, rootRealPath, targetPath, options });
+    resolveContainedPath({
+      fs,
+      pathService,
+      rootRealPath,
+      targetPath,
+      options: { ...options, extraProtectedPaths },
+    });
 
   return {
     read: makeReadOperations(assertPath, fs, rootRealPath, runPromise),
@@ -171,11 +178,59 @@ const createConfinedOperations = (params: {
   };
 };
 
-const makeWorkspaceGuardService = Effect.fn("WorkspaceGuard.make")(function* (cwd: string) {
+export interface WorkspaceGuardOptions {
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
+}
+
+const buildGuardService = (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly pathService: Path.Path;
+  readonly rootRealPath: string;
+  readonly operations: ConfinedOperations;
+  readonly extraProtectedPaths: ReadonlyArray<string>;
+}) => {
+  const { fs, pathService, rootRealPath, operations, extraProtectedPaths } = params;
+  return WorkspaceGuard.of({
+    rootRealPath,
+    operations,
+    resolveContainedPath: (targetPath, opts) =>
+      resolveContainedPath({
+        fs,
+        pathService,
+        rootRealPath,
+        targetPath,
+        options: { ...opts, extraProtectedPaths },
+      }),
+    assertFindPattern: (pattern) => assertSafeFindPattern({ pathService, rootRealPath, pattern }),
+    movePath: (sourcePath, destinationPath, opts) =>
+      moveContainedPath({
+        fs,
+        pathService,
+        rootRealPath,
+        sourcePath,
+        destinationPath,
+        options: { ...opts, extraProtectedPaths },
+      }),
+    removePath: (targetPath, opts) =>
+      removeContainedPath({
+        fs,
+        pathService,
+        rootRealPath,
+        targetPath,
+        options: { ...opts, extraProtectedPaths },
+      }),
+  });
+};
+
+const makeWorkspaceGuardService = Effect.fn("WorkspaceGuard.make")(function* (
+  cwd: string,
+  options?: WorkspaceGuardOptions,
+) {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const runtimeContext = yield* Effect.context<never>();
   const runPromise: PromiseRunner = Effect.runPromiseWith(runtimeContext);
+  const extraProtectedPaths = options?.extraProtectedPaths ?? [];
 
   const rootRealPath = yield* fs.realPath(pathService.resolve(cwd)).pipe(
     Effect.mapError((error) =>
@@ -187,19 +242,15 @@ const makeWorkspaceGuardService = Effect.fn("WorkspaceGuard.make")(function* (cw
     ),
   );
 
-  const operations = createConfinedOperations({ fs, pathService, rootRealPath, runPromise });
-
-  return WorkspaceGuard.of({
+  const operations = createConfinedOperations({
+    fs,
+    pathService,
     rootRealPath,
-    operations,
-    resolveContainedPath: (targetPath, options) =>
-      resolveContainedPath({ fs, pathService, rootRealPath, targetPath, options }),
-    assertFindPattern: (pattern) => assertSafeFindPattern({ pathService, rootRealPath, pattern }),
-    movePath: (sourcePath, destinationPath, options) =>
-      moveContainedPath({ fs, pathService, rootRealPath, sourcePath, destinationPath, options }),
-    removePath: (targetPath, options) =>
-      removeContainedPath({ fs, pathService, rootRealPath, targetPath, options }),
+    runPromise,
+    extraProtectedPaths,
   });
+
+  return buildGuardService({ fs, pathService, rootRealPath, operations, extraProtectedPaths });
 });
 
 export interface WorkspaceGuardService {
@@ -228,6 +279,7 @@ export class WorkspaceGuard extends Context.Service<WorkspaceGuard, WorkspaceGua
   /** @stability unstable */
   static readonly layer = (
     cwd: string,
+    options?: WorkspaceGuardOptions,
   ): Layer.Layer<WorkspaceGuard, WorkspacePathError, FileSystem.FileSystem | Path.Path> =>
-    Layer.effect(WorkspaceGuard, makeWorkspaceGuardService(cwd));
+    Layer.effect(WorkspaceGuard, makeWorkspaceGuardService(cwd, options));
 }

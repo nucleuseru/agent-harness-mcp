@@ -1,6 +1,5 @@
 import {
   Array as Arr,
-  Clock,
   Context,
   Duration,
   Effect,
@@ -14,7 +13,9 @@ import {
 } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 
+import { WorkspaceConfig } from "../workspace/config";
 import { WorkspaceGuard } from "../workspace/confinement";
+import { CommandSandbox, type CommandSandboxService } from "../workspace/sandbox";
 import {
   clampMs,
   compileReadyRegex,
@@ -34,8 +35,10 @@ import { type ManagedProcessHandle, spawnManagedProcess } from "./handle";
 import {
   baseStatusFields,
   getRequiredProcess,
+  listManagedProcesses,
   type ProcessRegistry,
   pruneExitedProcesses,
+  readManagedProcess,
   resolveProcessCwd,
   snapshotAllProcesses,
   stopAllManagedProcesses,
@@ -57,6 +60,8 @@ interface StartProcessParams {
   readonly guard: WorkspaceGuard["Service"];
   readonly registry: ProcessRegistry;
   readonly options: StartProcessOptions;
+  readonly sandbox: Option.Option<CommandSandboxService>;
+  readonly envAllowlist: ReadonlyArray<string>;
 }
 
 const assertStartCapacity = Effect.fnUntraced(function* (registry: ProcessRegistry) {
@@ -75,9 +80,11 @@ const reserveAndSpawnProcess = (params: {
   readonly managerScope: Scope.Scope;
   readonly registry: ProcessRegistry;
   readonly command: string;
+  readonly execCommand: string;
   readonly cwd: string;
   readonly displayCwd: string;
   readonly env: Readonly<Record<string, string>> | undefined;
+  readonly envAllowlist: ReadonlyArray<string>;
 }): Effect.Effect<ManagedProcessHandle, ProcessManagerError> =>
   params.registry.startSemaphore.withPermit(
     Effect.gen(function* () {
@@ -87,9 +94,11 @@ const reserveAndSpawnProcess = (params: {
       const handle = yield* spawnManagedProcess(params.spawner, params.managerScope, {
         id,
         command: params.command,
+        execCommand: params.execCommand,
         cwd: params.cwd,
         displayCwd: params.displayCwd,
         env: params.env,
+        envAllowlist: params.envAllowlist,
       });
       params.registry.map.set(id, handle);
       return handle;
@@ -97,10 +106,25 @@ const reserveAndSpawnProcess = (params: {
   );
 
 const startProcess = Effect.fn("ProcessManager.start")(function* (params: StartProcessParams) {
-  const { fs, pathService, spawner, managerScope, guard, registry, options } = params;
+  const {
+    fs,
+    pathService,
+    spawner,
+    managerScope,
+    guard,
+    registry,
+    options,
+    sandbox,
+    envAllowlist,
+  } = params;
   if (Str.trim(options.command).length === 0) {
     return yield* ProcessManagerError.make({ message: "command must not be empty" });
   }
+  const execCommand = Option.isSome(sandbox)
+    ? yield* sandbox.value
+        .prepareCommand(options.command)
+        .pipe(Effect.mapError((error) => ProcessManagerError.make({ message: error.message })))
+    : options.command;
   const readyRegex = yield* compileReadyRegex(options.readyPattern);
   const { resolved, display } = yield* resolveProcessCwd({
     fs,
@@ -113,43 +137,21 @@ const startProcess = Effect.fn("ProcessManager.start")(function* (params: StartP
     managerScope,
     registry,
     command: options.command,
+    execCommand,
     cwd: resolved,
     displayCwd: display,
     env: options.env,
+    envAllowlist,
   });
-
   const readyMatched = yield* waitAfterStart({ handle, readyRegex, options });
   const snapshot = yield* handle.snapshot;
-  const read = handle.readFormatted();
   return {
     ...baseStatusFields({ handle, snapshot }),
     command: handle.command,
     cwd: handle.displayCwd,
     readyMatched: Option.getOrUndefined(readyMatched),
-    ...read,
+    ...handle.readFormatted(),
   } satisfies StartProcessResult;
-});
-
-const readProcess = Effect.fn("ProcessManager.read")(function* (
-  processes: Map<string, ManagedProcessHandle>,
-  options: ReadProcessOptions,
-) {
-  const handle = yield* getRequiredProcess({ processes, id: options.id });
-  const initial = yield* handle.snapshot;
-  const waitMs = clampMs(options.waitMs, 0);
-  if (waitMs > 0 && initial.status === "running") {
-    const targetCursor = options.cursor ?? initial.nextCursor;
-    yield* handle.waitUntil(
-      (snapshot) =>
-        snapshot.nextCursor > targetCursor ||
-        snapshot.revision > initial.revision ||
-        snapshot.status === "exited",
-      waitMs,
-    );
-  }
-  const snapshot = yield* handle.snapshot;
-  const slice = handle.readFormatted({ cursor: options.cursor, tailLines: options.tailLines });
-  return { ...baseStatusFields({ handle, snapshot }), ...slice } satisfies ReadProcessResult;
 });
 
 const writeProcess = Effect.fn("ProcessManager.write")(function* (
@@ -189,25 +191,6 @@ const writeProcess = Effect.fn("ProcessManager.write")(function* (
   } satisfies WriteProcessResult;
 });
 
-const listProcesses = Effect.fnUntraced(function* (
-  processes: Map<string, ManagedProcessHandle>,
-  options?: ListProcessesOptions,
-) {
-  const now = yield* Clock.currentTimeMillis;
-  const includeExited = options?.includeExited ?? true;
-  const entries = yield* snapshotAllProcesses(processes);
-  const visible = includeExited
-    ? entries
-    : Arr.filter(entries, (entry) => entry.snapshot.status === "running");
-
-  return Arr.map(visible, ({ handle, snapshot }): ProcessSummary => ({
-    ...baseStatusFields({ handle, snapshot }),
-    uptimeMs: (snapshot.exitedAt ?? now) - handle.startedAt,
-    cwd: handle.displayCwd,
-    command: handle.command,
-  }));
-});
-
 const stopProcess = Effect.fn("ProcessManager.stop")(function* (
   processes: Map<string, ManagedProcessHandle>,
   options: StopProcessOptions,
@@ -232,6 +215,9 @@ const makeProcessManagerService = Effect.fn("ProcessManager.make")(function* () 
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const sandbox = yield* Effect.serviceOption(CommandSandbox);
+  const config = yield* Effect.serviceOption(WorkspaceConfig);
+  const envAllowlist = Option.isSome(config) ? config.value.bashEnvAllowlist : [];
   const managerScope = yield* Effect.scope;
   const startSemaphore = yield* Semaphore.make(1);
   const registry = yield* Effect.acquireRelease(
@@ -245,10 +231,20 @@ const makeProcessManagerService = Effect.fn("ProcessManager.make")(function* () 
 
   return ProcessManager.of({
     start: (options) =>
-      startProcess({ fs, pathService, spawner, managerScope, guard, registry, options }),
-    read: (options) => readProcess(registry.map, options),
+      startProcess({
+        fs,
+        pathService,
+        spawner,
+        managerScope,
+        guard,
+        registry,
+        options,
+        sandbox,
+        envAllowlist,
+      }),
+    read: (options) => readManagedProcess(registry.map, options),
     write: (options) => writeProcess(registry.map, options),
-    list: (options) => listProcesses(registry.map, options),
+    list: (options) => listManagedProcesses(registry.map, options),
     stop: (options) => stopProcess(registry.map, options),
   });
 });

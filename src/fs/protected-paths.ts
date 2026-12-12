@@ -25,13 +25,67 @@ const isHarnessProtected = (segments: ReadonlyArray<string>): boolean => {
   return segments.length === 1 || segments[1] === "config.json";
 };
 
+const normalizeRelative = (raw: string): string =>
+  Str.replaceAll(
+    /^\/+|\/+$/gu,
+    "",
+  )(Str.replaceAll(/^\.\//gu, "")(Str.replaceAll("\\", "/")(Str.trim(raw))));
+
+const globToRegExp = (pattern: string): RegExp => {
+  const escaped = Str.replaceAll(/[.+^${}()|[\]\\]/gu, "\\$&")(pattern);
+  const withGlobStar = Str.replaceAll(
+    "\\*\\*/",
+    "(?:.*/)?",
+  )(Str.replaceAll("**", ".*")(Str.replaceAll("*", "[^/]*")(escaped)));
+  return new RegExp(`^${withGlobStar}$`, "u");
+};
+
+const matchesExtraProtected = (
+  relativePath: string,
+  extraProtectedPaths?: ReadonlyArray<string>,
+): boolean => {
+  if (extraProtectedPaths === undefined || extraProtectedPaths.length === 0) {
+    return false;
+  }
+  const normalized = normalizeRelative(relativePath);
+  if (normalized.length === 0) {
+    return false;
+  }
+  for (const rawPattern of extraProtectedPaths) {
+    const pattern = normalizeRelative(rawPattern);
+    if (pattern.length === 0) {
+      continue;
+    }
+    if (Str.includes("*")(pattern)) {
+      if (globToRegExp(pattern).test(normalized)) {
+        return true;
+      }
+      continue;
+    }
+    if (normalized === pattern || Str.startsWith(`${pattern}/`)(normalized)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export type ProtectedPathCheckInput =
+  | string
+  | {
+      readonly relativePath: string;
+      readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
+    };
+
 /**
  * True when a workspace-relative path must never be written, moved, or deleted through the
- * harness file tools: git hooks/config, harness config, dotenv files, and key material.
+ * harness file tools: git hooks/config, harness config, dotenv files, key material, and any
+ * configured extra protected paths.
  *
  * @stability unstable
  */
-export const isProtectedWritePath = (relativePath: string): boolean => {
+export const isProtectedWritePath = (input: ProtectedPathCheckInput): boolean => {
+  const relativePath = typeof input === "string" ? input : input.relativePath;
+  const extraProtectedPaths = typeof input === "string" ? undefined : input.extraProtectedPaths;
   const segments = Arr.filter(
     Str.split("/")(Str.replaceAll("\\", "/")(relativePath)),
     (segment) => segment.length > 0 && segment !== ".",
@@ -45,7 +99,8 @@ export const isProtectedWritePath = (relativePath: string): boolean => {
     isGitProtected(segments) ||
     isHarnessProtected(segments) ||
     isEnvFile(name.value) ||
-    Arr.some(SECRET_FILE_SUFFIXES, (suffix) => Str.endsWith(suffix)(lowerName))
+    Arr.some(SECRET_FILE_SUFFIXES, (suffix) => Str.endsWith(suffix)(lowerName)) ||
+    matchesExtraProtected(relativePath, extraProtectedPaths)
   );
 };
 
@@ -61,8 +116,9 @@ export const assertNoProtectedDescendants = Effect.fnUntraced(function* (params:
   readonly rootRealPath: string;
   readonly targetPath: string;
   readonly safeDir: string;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }): Effect.fn.Return<void, WorkspacePathError> {
-  const { fs, pathService, rootRealPath, targetPath, safeDir } = params;
+  const { fs, pathService, rootRealPath, targetPath, safeDir, extraProtectedPaths } = params;
   const queue: Array<string> = [safeDir];
 
   while (queue.length > 0) {
@@ -82,7 +138,7 @@ export const assertNoProtectedDescendants = Effect.fnUntraced(function* (params:
     for (const entry of entries) {
       const childPath = pathService.join(current, entry.name);
       const relative = pathService.relative(rootRealPath, childPath);
-      if (isProtectedWritePath(relative)) {
+      if (isProtectedWritePath({ relativePath: relative, extraProtectedPaths })) {
         return yield* WorkspacePathError.make({
           path: targetPath,
           root: rootRealPath,

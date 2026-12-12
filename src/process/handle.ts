@@ -16,34 +16,20 @@ import { ChildProcess, type ChildProcessSpawner } from "effect/process";
 
 import { scrubbedHostEnv } from "../workspace/env-scrub";
 import { formatOutputEntries, ProcessOutputBuffer, type ReadBufferOptions } from "./buffer";
-import { ProcessManagerError, type ProcessStatus, type StopSignal } from "./format";
+import {
+  ProcessManagerError,
+  type ProcessSnapshot,
+  type SpawnHandleInput,
+  type StopSignal,
+  type WriteStdinOptions,
+} from "./format";
+
+export type { ProcessSnapshot, SpawnHandleInput, WriteStdinOptions };
 
 const STREAM_FLUSH_WAIT_MS = 100;
 const KILL_CONFIRM_WAIT_MS = 1_000;
 const DEFAULT_PROCESS_ENV = { PYTHONUNBUFFERED: "1", NO_COLOR: "1", FORCE_COLOR: "0" } as const;
 const utf8Encoder = new TextEncoder();
-
-export interface SpawnHandleInput {
-  readonly id: string;
-  readonly command: string;
-  readonly cwd: string;
-  readonly displayCwd: string;
-  readonly env?: Readonly<Record<string, string>> | undefined;
-}
-
-export interface ProcessSnapshot {
-  readonly status: ProcessStatus;
-  readonly exitCode: number | null;
-  readonly signal: string | null;
-  readonly exitedAt: number | undefined;
-  readonly stdinClosed: boolean;
-  readonly nextCursor: number;
-  readonly revision: number;
-}
-
-export interface WriteStdinOptions {
-  readonly closeStdin?: boolean | undefined;
-}
 
 type WaitUntilFn = (
   predicate: (snapshot: ProcessSnapshot) => boolean,
@@ -268,9 +254,9 @@ export const spawnManagedProcess = Effect.fn("ManagedProcessHandle.spawn")(funct
   const processScope = yield* Scope.fork(parentScope);
   const stdinQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const startedAt = yield* Clock.currentTimeMillis;
-  const command = ChildProcess.make(input.command, {
+  const command = ChildProcess.make(input.execCommand ?? input.command, {
     cwd: input.cwd,
-    env: { ...scrubbedHostEnv(), ...DEFAULT_PROCESS_ENV, ...input.env },
+    env: { ...scrubbedHostEnv(input.envAllowlist), ...DEFAULT_PROCESS_ENV, ...input.env },
     extendEnv: false,
     shell: true,
     stdin: { stream: Stream.fromQueue(stdinQueue), endOnDone: true },
@@ -278,9 +264,9 @@ export const spawnManagedProcess = Effect.fn("ManagedProcessHandle.spawn")(funct
   const child = yield* spawner.spawn(command).pipe(
     Scope.provide(processScope),
     Effect.tapError(() => Scope.close(processScope, Exit.void)),
-    Effect.mapError((error) =>
+    Effect.mapError((err) =>
       ProcessManagerError.make({
-        message: `Failed to spawn process '${input.id}': ${error.message}`,
+        message: `Failed to spawn process '${input.id}': ${err.message}`,
       }),
     ),
   );

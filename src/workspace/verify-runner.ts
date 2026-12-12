@@ -42,14 +42,14 @@ export interface CheckResult {
   readonly output: string;
 }
 
-const cleanCheckOutput = (text: string): string =>
-  Str.trim(redactSecrets({ text: stripAnsi(text), secretValues: hostSecretValues() }));
+const cleanCheckOutput = (text: string, envAllowlist?: ReadonlyArray<string>): string =>
+  Str.trim(redactSecrets({ text: stripAnsi(text), secretValues: hostSecretValues(envAllowlist) }));
 
-const checkCommand = (command: string, cwd: string) =>
+const checkCommand = (command: string, cwd: string, envAllowlist?: ReadonlyArray<string>) =>
   ChildProcess.make(command, {
     cwd,
     shell: true,
-    env: { ...scrubbedHostEnv(), AI_AGENT: "1", NO_COLOR: "1" },
+    env: { ...scrubbedHostEnv(envAllowlist), AI_AGENT: "1", NO_COLOR: "1" },
     extendEnv: false,
   });
 
@@ -58,10 +58,11 @@ const runSingleCheck = Effect.fn("WorkspaceVerify.runCheck")(function* (
   cwd: string,
   check: VerifyCommand,
   timeoutSeconds: number,
+  envAllowlist?: ReadonlyArray<string>,
 ) {
   const run = Effect.scoped(
     Effect.gen(function* () {
-      const handle = yield* spawner.spawn(checkCommand(check.command, cwd));
+      const handle = yield* spawner.spawn(checkCommand(check.command, cwd, envAllowlist));
       const chunks = yield* handle.all.pipe(Stream.decodeText(), Stream.runCollect);
       const exitCode = yield* handle.exitCode;
       return { output: Arr.join(chunks, ""), exitCode: Number(exitCode) };
@@ -95,7 +96,7 @@ const runSingleCheck = Effect.fn("WorkspaceVerify.runCheck")(function* (
     status: outcome.value.exitCode === 0 ? "passed" : "failed",
     exitCode: outcome.value.exitCode,
     durationMs,
-    output: cleanCheckOutput(outcome.value.output),
+    output: cleanCheckOutput(outcome.value.output, envAllowlist),
   } satisfies CheckResult;
 });
 
@@ -128,12 +129,13 @@ export const executeChecks = Effect.fnUntraced(function* (params: {
   readonly checks: ReadonlyArray<VerifyCommand>;
   readonly timeoutSeconds: number;
   readonly failFast: boolean;
+  readonly envAllowlist?: ReadonlyArray<string> | undefined;
 }): Effect.fn.Return<ReadonlyArray<CheckResult>> {
-  const { spawner, cwd, checks, timeoutSeconds, failFast } = params;
+  const { spawner, cwd, checks, timeoutSeconds, failFast, envAllowlist } = params;
   if (failFast) {
     const results: Array<CheckResult> = [];
     for (const check of checks) {
-      const result = yield* runSingleCheck(spawner, cwd, check, timeoutSeconds);
+      const result = yield* runSingleCheck(spawner, cwd, check, timeoutSeconds, envAllowlist);
       results.push(result);
       if (result.status !== "passed") {
         break;
@@ -146,7 +148,7 @@ export const executeChecks = Effect.fnUntraced(function* (params: {
   for (const batch of groupExecutionBatches(checks)) {
     const batchResults = yield* Effect.forEach(
       batch,
-      (check) => runSingleCheck(spawner, cwd, check, timeoutSeconds),
+      (check) => runSingleCheck(spawner, cwd, check, timeoutSeconds, envAllowlist),
       { concurrency: batch.length > 1 ? "unbounded" : 1 },
     );
     results.push(...batchResults);

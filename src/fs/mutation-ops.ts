@@ -6,10 +6,12 @@ import { assertNoProtectedDescendants } from "./protected-paths";
 
 export interface MoveOptions {
   readonly overwrite?: boolean;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }
 
 export interface RemoveOptions {
   readonly recursive?: boolean;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }
 
 interface DirCheckParams {
@@ -19,6 +21,7 @@ interface DirCheckParams {
   readonly targetPath: string;
   readonly safePath: string;
   readonly fileType: FileSystem.File.Type;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }
 
 const assertSafeIfDirectory = (params: DirCheckParams): Effect.Effect<void, WorkspacePathError> =>
@@ -29,6 +32,7 @@ const assertSafeIfDirectory = (params: DirCheckParams): Effect.Effect<void, Work
         rootRealPath: params.rootRealPath,
         targetPath: params.targetPath,
         safeDir: params.safePath,
+        extraProtectedPaths: params.extraProtectedPaths,
       })
     : Effect.void;
 
@@ -93,6 +97,35 @@ const validateMoveEndpoints = (params: {
   return Effect.void;
 };
 
+const removeExistingDestination = Effect.fnUntraced(function* (params: {
+  readonly fs: FileSystem.FileSystem;
+  readonly pathService: Path.Path;
+  readonly rootRealPath: string;
+  readonly destinationPath: string;
+  readonly safeDestination: string;
+  readonly fileType: FileSystem.File.Type;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
+}) {
+  const { fs, rootRealPath, destinationPath, safeDestination, fileType, extraProtectedPaths } =
+    params;
+  yield* assertSafeIfDirectory({
+    fs,
+    pathService: params.pathService,
+    rootRealPath,
+    targetPath: destinationPath,
+    safePath: safeDestination,
+    fileType,
+    extraProtectedPaths,
+  });
+  yield* fs
+    .remove(safeDestination, { recursive: true, force: false })
+    .pipe(
+      Effect.mapError((error) =>
+        toWorkspaceError({ rootRealPath, targetPath: destinationPath, error }),
+      ),
+    );
+});
+
 const prepareMoveDestination = Effect.fnUntraced(function* (params: {
   readonly fs: FileSystem.FileSystem;
   readonly pathService: Path.Path;
@@ -100,10 +133,9 @@ const prepareMoveDestination = Effect.fnUntraced(function* (params: {
   readonly destinationPath: string;
   readonly safeDestination: string;
   readonly overwrite: boolean;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }) {
   const { fs, pathService, rootRealPath, destinationPath, safeDestination, overwrite } = params;
-  const mapErr = (error: unknown) =>
-    toWorkspaceError({ rootRealPath, targetPath: destinationPath, error });
   const destType = yield* optionalLstatType({
     fs,
     rootRealPath,
@@ -117,7 +149,6 @@ const prepareMoveDestination = Effect.fnUntraced(function* (params: {
       message: `Destination '${destinationPath}' already exists (set overwrite=true to replace)`,
     });
   }
-
   const destParent = yield* resolveContainedPath({
     fs,
     pathService,
@@ -125,20 +156,15 @@ const prepareMoveDestination = Effect.fnUntraced(function* (params: {
     targetPath: pathService.dirname(safeDestination),
     options: { allowMissingLeaf: true },
   });
-  yield* fs.makeDirectory(destParent, { recursive: true }).pipe(Effect.mapError(mapErr));
-
+  yield* fs
+    .makeDirectory(destParent, { recursive: true })
+    .pipe(
+      Effect.mapError((error) =>
+        toWorkspaceError({ rootRealPath, targetPath: destinationPath, error }),
+      ),
+    );
   if (overwrite && Option.isSome(destType)) {
-    yield* assertSafeIfDirectory({
-      fs,
-      pathService,
-      rootRealPath,
-      targetPath: destinationPath,
-      safePath: safeDestination,
-      fileType: destType.value,
-    });
-    yield* fs
-      .remove(safeDestination, { recursive: true, force: false })
-      .pipe(Effect.mapError(mapErr));
+    yield* removeExistingDestination({ ...params, fileType: destType.value });
   }
 });
 
@@ -157,8 +183,9 @@ const assertSourceSafeToMove = Effect.fnUntraced(function* (params: {
   readonly rootRealPath: string;
   readonly sourcePath: string;
   readonly safeSource: string;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }) {
-  const { fs, pathService, rootRealPath, sourcePath, safeSource } = params;
+  const { fs, pathService, rootRealPath, sourcePath, safeSource, extraProtectedPaths } = params;
   const sourceStat = yield* fs
     .lstat(safeSource)
     .pipe(
@@ -171,6 +198,7 @@ const assertSourceSafeToMove = Effect.fnUntraced(function* (params: {
     targetPath: sourcePath,
     safePath: safeSource,
     fileType: sourceStat.type,
+    extraProtectedPaths,
   });
 });
 
@@ -179,17 +207,22 @@ export const moveContainedPath = Effect.fn("WorkspaceGuard.movePath")(function* 
   params: MovePathParams,
 ): Effect.fn.Return<{ readonly from: string; readonly to: string }, WorkspacePathError> {
   const { fs, pathService, rootRealPath, sourcePath, destinationPath, options } = params;
-  const resolve = (targetPath: string, allowMissingLeaf = false) =>
-    resolveContainedPath({
-      fs,
-      pathService,
-      rootRealPath,
-      targetPath,
-      options: { allowMissingLeaf, intent: "write" },
-    });
-
-  const safeSource = yield* resolve(sourcePath);
-  const safeDestination = yield* resolve(destinationPath, true);
+  const extraProtectedPaths = options?.extraProtectedPaths;
+  const safeSource = yield* resolveContainedPath({
+    fs,
+    pathService,
+    rootRealPath,
+    targetPath: sourcePath,
+    options: { allowMissingLeaf: false, intent: "write", extraProtectedPaths },
+  });
+  const safeDestination = yield* resolveContainedPath({
+    fs,
+    pathService,
+    rootRealPath,
+    targetPath: destinationPath,
+    options: { allowMissingLeaf: true, intent: "write", extraProtectedPaths },
+  });
+  const shared = { fs, pathService, rootRealPath, extraProtectedPaths };
   yield* validateMoveEndpoints({
     pathService,
     rootRealPath,
@@ -198,11 +231,9 @@ export const moveContainedPath = Effect.fn("WorkspaceGuard.movePath")(function* 
     safeSource,
     safeDestination,
   });
-  yield* assertSourceSafeToMove({ fs, pathService, rootRealPath, sourcePath, safeSource });
+  yield* assertSourceSafeToMove({ ...shared, sourcePath, safeSource });
   yield* prepareMoveDestination({
-    fs,
-    pathService,
-    rootRealPath,
+    ...shared,
     destinationPath,
     safeDestination,
     overwrite: options?.overwrite ?? false,
@@ -229,13 +260,14 @@ export const removeContainedPath = Effect.fn("WorkspaceGuard.removePath")(functi
   readonly options?: RemoveOptions | undefined;
 }): Effect.fn.Return<string, WorkspacePathError> {
   const { fs, pathService, rootRealPath, targetPath, options } = params;
+  const extraProtectedPaths = options?.extraProtectedPaths;
   const mapErr = (error: unknown) => toWorkspaceError({ rootRealPath, targetPath, error });
   const safeTarget = yield* resolveContainedPath({
     fs,
     pathService,
     rootRealPath,
     targetPath,
-    options: { intent: "write" },
+    options: { intent: "write", extraProtectedPaths },
   });
   if (safeTarget === rootRealPath) {
     return yield* WorkspacePathError.make({
@@ -259,6 +291,7 @@ export const removeContainedPath = Effect.fn("WorkspaceGuard.removePath")(functi
     targetPath,
     safePath: safeTarget,
     fileType: stat.type,
+    extraProtectedPaths,
   });
   yield* fs
     .remove(safeTarget, { recursive: stat.type === "Directory", force: false })

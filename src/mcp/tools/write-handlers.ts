@@ -1,12 +1,18 @@
-import { Effect, FileSystem, Path } from "effect";
+import { Effect, FileSystem, Option, Path } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 
+import { ShadowCheckpoint, type ShadowCheckpointService } from "../../git/shadow-checkpoint";
+import {
+  DEFAULT_RESOLVED_CONFIG,
+  type ResolvedHarnessConfig,
+  WorkspaceConfig,
+} from "../../workspace/config";
 import { WorkspaceGuard } from "../../workspace/confinement";
 import { FileFingerprints } from "../../workspace/file-fingerprints";
+import { CommandSandbox, type CommandSandboxService } from "../../workspace/sandbox";
 import { ToolMiddleware } from "../middleware/tool-middleware";
-import { makeExecutionHandlers } from "./execution-handlers";
+import { makeExecutionHandlers, WriteToolkit } from "./execution-handlers";
 import { makeFileMutationHandlers } from "./file-mutation-handlers";
-import { WriteToolkit } from "./write-definitions";
 
 export { WriteToolkit };
 
@@ -18,9 +24,22 @@ export const makeWriteHandlers = (params: {
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly middleware: ToolMiddleware["Service"];
   readonly fingerprints: FileFingerprints["Service"];
+  readonly config: ResolvedHarnessConfig;
+  readonly sandbox: Option.Option<CommandSandboxService>;
+  readonly checkpoints: Option.Option<ShadowCheckpointService>;
 }) => ({
   ...makeFileMutationHandlers(params),
-  ...makeExecutionHandlers(params),
+  ...makeExecutionHandlers({
+    guard: params.guard,
+    fs: params.fs,
+    pathService: params.pathService,
+    spawner: params.spawner,
+    middleware: params.middleware,
+    envAllowlist: params.config.bashEnvAllowlist,
+    defaultTimeoutSeconds: params.config.bashDefaultTimeoutSeconds,
+    sandbox: params.sandbox,
+    checkpoints: params.checkpoints,
+  }),
 });
 
 /** @stability unstable */
@@ -32,8 +51,22 @@ export const WriteToolkitLayer = WriteToolkit.toLayer(
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const middleware = yield* ToolMiddleware;
     const fingerprints = yield* FileFingerprints;
+    const maybeConfig = yield* Effect.serviceOption(WorkspaceConfig);
+    const config = Option.getOrElse(maybeConfig, () => DEFAULT_RESOLVED_CONFIG);
+    const sandbox = yield* Effect.serviceOption(CommandSandbox);
+    const checkpoints = yield* Effect.serviceOption(ShadowCheckpoint);
     return WriteToolkit.of(
-      makeWriteHandlers({ guard, fs, pathService, spawner, middleware, fingerprints }),
+      makeWriteHandlers({
+        guard,
+        fs,
+        pathService,
+        spawner,
+        middleware,
+        fingerprints,
+        config,
+        sandbox,
+        checkpoints,
+      }),
     );
   }),
 );

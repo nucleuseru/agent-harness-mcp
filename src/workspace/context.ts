@@ -146,9 +146,11 @@ const readTopLevelEntries = Effect.fnUntraced(function* (
 const readContextFiles = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   guard: WorkspaceGuard["Service"],
+  extraFiles: ReadonlyArray<string> = [],
 ) {
+  const candidates = Arr.dedupe(["AGENTS.md", "CLAUDE.md", ...extraFiles]);
   const results: Array<ContextFileSummary> = [];
-  for (const candidate of ["AGENTS.md", "CLAUDE.md"] as const) {
+  for (const candidate of candidates) {
     const textOption = yield* readOptionalContainedText(fs, guard, candidate);
     if (Option.isNone(textOption)) {
       continue;
@@ -208,6 +210,7 @@ const readGitSummary = Effect.fnUntraced(function* (guard: WorkspaceGuard["Servi
 /** @stability unstable */
 export const collectWorkspaceSnapshot = Effect.fn("WorkspaceContext.collect")(function* (
   guard: WorkspaceGuard["Service"],
+  extraFiles: ReadonlyArray<string> = [],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const [topLevelEntries, git, pkg, contextFiles, skills] = yield* Effect.all(
@@ -215,7 +218,7 @@ export const collectWorkspaceSnapshot = Effect.fn("WorkspaceContext.collect")(fu
       readTopLevelEntries(fs, guard),
       readGitSummary(guard),
       readPackageSummary(fs, guard),
-      readContextFiles(fs, guard),
+      readContextFiles(fs, guard, extraFiles),
       discoverWorkspaceSkills(guard),
     ],
     { concurrency: "unbounded" },
@@ -231,8 +234,8 @@ export const formatWorkspaceInstructions = (params: {
 }): string => {
   const { cwd, readOnly, snapshot } = params;
   const modeNote = readOnly
-    ? "Running in READ-ONLY mode: read, read_many, grep, find, and ls are available."
-    : "Running in READ-WRITE mode: read, read_many, grep, find, ls, write, edit, multi_edit, move_file, delete_file, verify, bash, process_start, process_read, process_write, process_list, and process_stop are available.";
+    ? "Running in READ-ONLY mode: read, read_many, grep, find, ls, git_inspect, and workspace_info (snapshot) are available."
+    : "Running in READ-WRITE mode: read, read_many, grep, find, ls, git_inspect, workspace_info, workspace_checkpoint, write, edit, multi_edit, move_file, delete_file, verify, bash, process_start, process_read, process_write, process_list, and process_stop are available.";
 
   const sections: Array<string> = [
     `Local coding agent harness scoped to workspace: ${cwd}.`,

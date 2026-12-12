@@ -1,6 +1,7 @@
 import { Array as Arr, Effect, type FileSystem, Option, type Path, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
+import { HarnessConfigFromString } from "./config";
 import type { WorkspaceGuard } from "./confinement";
 import { detectPackageManager } from "./context";
 import {
@@ -19,21 +20,11 @@ export class VerifyError extends Schema.TaggedError<VerifyError>()("VerifyError"
   message: Schema.String,
 }) {}
 
-const HarnessConfigSchema = Schema.Struct({
-  verify: Schema.optional(
-    Schema.Struct({
-      checks: Schema.Array(VerifyCommandSchema).pipe(Schema.optional),
-      timeoutSeconds: Schema.optional(Schema.Number),
-    }),
-  ),
-});
-
 const PackageJsonScriptsSchema = Schema.Struct({
   packageManager: Schema.optional(Schema.String),
   scripts: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
-const HarnessConfigFromString = Schema.fromJsonString(HarnessConfigSchema);
 const PackageJsonScriptsFromString = Schema.fromJsonString(PackageJsonScriptsSchema);
 
 export interface VerifyOptions {
@@ -185,8 +176,9 @@ export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(functio
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly guard: WorkspaceGuard["Service"];
   readonly options: VerifyOptions;
+  readonly envAllowlist?: ReadonlyArray<string> | undefined;
 }) {
-  const { fs, pathService, spawner, guard, options } = params;
+  const { fs, pathService, spawner, guard, options, envAllowlist } = params;
   const detected = yield* detectDefaultChecks(fs, guard);
   const selected = yield* selectChecks(detected.checks, options);
   const checks =
@@ -207,6 +199,7 @@ export const runWorkspaceVerification = Effect.fn("WorkspaceVerify.run")(functio
     checks,
     timeoutSeconds,
     failFast: options.failFast ?? false,
+    envAllowlist,
   });
 
   return yield* formatVerifyReport({

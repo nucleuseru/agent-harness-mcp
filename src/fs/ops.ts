@@ -22,6 +22,7 @@ export interface ResolvePathOptions {
   readonly allowMissingLeaf?: boolean;
   /** `write` additionally rejects protected paths (git hooks/config, dotenv files, keys). */
   readonly intent?: "read" | "write";
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }
 
 export interface ContainedPathResolver {
@@ -197,10 +198,14 @@ const assertWritable = (params: {
   readonly rootRealPath: string;
   readonly targetPath: string;
   readonly candidates: ReadonlyArray<string>;
+  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }): Effect.Effect<void, WorkspacePathError> => {
-  const { pathService, rootRealPath, targetPath, candidates } = params;
+  const { pathService, rootRealPath, targetPath, candidates, extraProtectedPaths } = params;
   const protectedHit = Arr.some(candidates, (candidate) =>
-    isProtectedWritePath(pathService.relative(rootRealPath, candidate)),
+    isProtectedWritePath({
+      relativePath: pathService.relative(rootRealPath, candidate),
+      extraProtectedPaths,
+    }),
   );
   return protectedHit
     ? Effect.fail(
@@ -231,6 +236,7 @@ export const resolveContainedPath = Effect.fn("WorkspaceGuard.resolveContainedPa
         rootRealPath,
         targetPath,
         candidates: [lexical, resolved],
+        extraProtectedPaths: params.options.extraProtectedPaths,
       });
     }
     return resolved;

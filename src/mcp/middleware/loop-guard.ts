@@ -19,6 +19,7 @@ const LOOP_WINDOW = 12;
 const NUDGE_REPEATS = 3;
 const BREAK_REPEATS = 5;
 const EDIT_STREAK_LIMIT = 4;
+const CROSS_FILE_EDIT_LIMIT = 6;
 
 const POLLING_TOOLS: ReadonlyArray<string> = ["process_read", "process_list"];
 const EDIT_TOOLS: ReadonlyArray<string> = ["edit", "multi_edit", "write"];
@@ -52,6 +53,8 @@ interface WindowEntry {
 interface LoopState {
   readonly window: ReadonlyArray<WindowEntry>;
   readonly editStreaks: Readonly<Record<string, number>>;
+  readonly unverifiedEdits: number;
+  readonly editedFilesSinceVerify: ReadonlyArray<string>;
 }
 
 const NONE: LoopVerdict = { level: "none", message: "" };
@@ -98,7 +101,13 @@ const pathsFromRecord = (record: Readonly<Record<string, unknown>>): ReadonlyArr
   return [...direct, ...nested];
 };
 
-const normalizeEditPath = (raw: string, rootRealPath?: string): string => {
+export type NormalizeEditPathInput =
+  | string
+  | { readonly path: string; readonly rootRealPath?: string | undefined };
+
+export const normalizeEditPath = (input: NormalizeEditPathInput): string => {
+  const raw = typeof input === "string" ? input : input.path;
+  const rootRealPath = typeof input === "string" ? undefined : input.rootRealPath;
   const slashes = Str.replaceAll("\\", "/")(raw);
   const rootPrefix =
     rootRealPath === undefined
@@ -122,10 +131,17 @@ const normalizeEditPath = (raw: string, rootRealPath?: string): string => {
   return Arr.join(stack, "/");
 };
 
-const editedPaths = (call: LoopCall): ReadonlyArray<string> =>
-  Arr.contains(EDIT_TOOLS, call.tool) && Predicate.isObject(call.args)
-    ? Arr.map(pathsFromRecord(call.args), (path) => normalizeEditPath(path, call.rootRealPath))
+const editedPathsFromArgs = (
+  tool: string,
+  args: unknown,
+  rootRealPath?: string,
+): ReadonlyArray<string> =>
+  Arr.contains(EDIT_TOOLS, tool) && Predicate.isObject(args)
+    ? Arr.map(pathsFromRecord(args), (path) => normalizeEditPath({ path, rootRealPath }))
     : [];
+
+const editedPaths = (call: LoopCall): ReadonlyArray<string> =>
+  editedPathsFromArgs(call.tool, call.args, call.rootRealPath);
 
 const isPassingVerify = (call: LoopCall): boolean =>
   call.tool === "verify" && !call.failed && Str.startsWith("Verification PASS")(call.output);
@@ -138,6 +154,9 @@ const breakMessage = (tool: string, repeats: number): string =>
 
 const streakMessage = (path: string): string =>
   `[Loop guard] '${path}' has been edited ${EDIT_STREAK_LIMIT}+ times without a passing verify. Run verify and inspect the failure before editing it again.`;
+
+const crossFileStreakMessage = (edits: number, fileCount: number): string =>
+  `[Loop guard] ${edits} file edits across ${fileCount} file(s) without a passing verify. Run verify now to catch regressions before making more edits.`;
 
 const streakPathFor = (state: LoopState, call: LoopCall): string | undefined =>
   Option.getOrUndefined(
@@ -173,26 +192,52 @@ const evaluate = (state: LoopState, call: LoopCall, entry: WindowEntry): LoopVer
     return { level: "nudge", message: repeatMessage(repeats) };
   }
   const streakPath = streakPathFor(state, call);
-  return streakPath === undefined ? NONE : { level: "nudge", message: streakMessage(streakPath) };
+  if (streakPath !== undefined) {
+    return { level: "nudge", message: streakMessage(streakPath) };
+  }
+  if (
+    !call.failed &&
+    Arr.contains(EDIT_TOOLS, call.tool) &&
+    state.unverifiedEdits >= CROSS_FILE_EDIT_LIMIT
+  ) {
+    return {
+      level: "nudge",
+      message: crossFileStreakMessage(
+        state.unverifiedEdits,
+        Math.max(1, state.editedFilesSinceVerify.length),
+      ),
+    };
+  }
+  return NONE;
 };
 
 const nextState = (state: LoopState, call: LoopCall, entry: WindowEntry): LoopState => {
   const window = Arr.takeRight([...state.window, entry], LOOP_WINDOW);
   if (isPassingVerify(call)) {
-    return { window, editStreaks: {} };
+    return { window, editStreaks: {}, unverifiedEdits: 0, editedFilesSinceVerify: [] };
   }
   const streaks: Record<string, number> = { ...state.editStreaks };
-  if (!call.failed) {
-    for (const path of editedPaths(call)) {
+  let unverifiedEdits = state.unverifiedEdits;
+  const editedFiles = new Set(state.editedFilesSinceVerify);
+  if (!call.failed && Arr.contains(EDIT_TOOLS, call.tool)) {
+    const paths = editedPaths(call);
+    unverifiedEdits += 1;
+    for (const path of paths) {
       streaks[path] = (streaks[path] ?? 0) + 1;
+      editedFiles.add(path);
     }
   }
-  return { window, editStreaks: streaks };
+  return {
+    window,
+    editStreaks: streaks,
+    unverifiedEdits,
+    editedFilesSinceVerify: [...editedFiles],
+  };
 };
 
 /**
  * Tracks recent tool calls and steers the model away from doom loops: a nudge at 3 identical
- * calls (or 4 edits to one file without a passing verify) and a hard break at 5.
+ * calls (or 4 edits to one file / 6 edits across files without a passing verify) and a hard break at 5.
  *
  * @stability unstable
  */
@@ -207,7 +252,12 @@ export class LoopGuard extends Context.Service<
   static readonly layer = Layer.effect(
     LoopGuard,
     Effect.gen(function* () {
-      const ref = yield* Ref.make<LoopState>({ window: [], editStreaks: {} });
+      const ref = yield* Ref.make<LoopState>({
+        window: [],
+        editStreaks: {},
+        unverifiedEdits: 0,
+        editedFilesSinceVerify: [],
+      });
       const checkBefore = (pre: LoopPreCheck): Effect.Effect<LoopVerdict> =>
         Ref.get(ref).pipe(Effect.map((state) => evaluateBefore(state, pre)));
       const record = (call: LoopCall): Effect.Effect<LoopVerdict> =>

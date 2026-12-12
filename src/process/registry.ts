@@ -1,5 +1,6 @@
 import {
   Array as Arr,
+  Clock,
   Effect,
   type FileSystem,
   Option,
@@ -9,7 +10,15 @@ import {
 } from "effect";
 
 import type { WorkspaceGuard } from "../workspace/confinement";
-import { clampMs, ProcessManagerError, type StartProcessOptions } from "./format";
+import {
+  clampMs,
+  type ListProcessesOptions,
+  ProcessManagerError,
+  type ProcessSummary,
+  type ReadProcessOptions,
+  type ReadProcessResult,
+  type StartProcessOptions,
+} from "./format";
 import type { ManagedProcessHandle, ProcessSnapshot } from "./handle";
 
 const MAX_EXITED_RETAINED = 20;
@@ -134,4 +143,45 @@ export const baseStatusFields = (params: HandleWithSnapshot) => ({
   status: params.snapshot.status,
   exitCode: params.snapshot.exitCode,
   signal: params.snapshot.signal,
+});
+
+export const readManagedProcess = Effect.fn("ProcessManager.read")(function* (
+  processes: Map<string, ManagedProcessHandle>,
+  options: ReadProcessOptions,
+) {
+  const handle = yield* getRequiredProcess({ processes, id: options.id });
+  const initial = yield* handle.snapshot;
+  const waitMs = clampMs(options.waitMs, 0);
+  if (waitMs > 0 && initial.status === "running") {
+    const targetCursor = options.cursor ?? initial.nextCursor;
+    yield* handle.waitUntil(
+      (snapshot) =>
+        snapshot.nextCursor > targetCursor ||
+        snapshot.revision > initial.revision ||
+        snapshot.status === "exited",
+      waitMs,
+    );
+  }
+  const snapshot = yield* handle.snapshot;
+  const slice = handle.readFormatted({ cursor: options.cursor, tailLines: options.tailLines });
+  return { ...baseStatusFields({ handle, snapshot }), ...slice } satisfies ReadProcessResult;
+});
+
+export const listManagedProcesses = Effect.fnUntraced(function* (
+  processes: Map<string, ManagedProcessHandle>,
+  options?: ListProcessesOptions,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const includeExited = options?.includeExited ?? true;
+  const entries = yield* snapshotAllProcesses(processes);
+  const visible = includeExited
+    ? entries
+    : Arr.filter(entries, (entry) => entry.snapshot.status === "running");
+
+  return Arr.map(visible, ({ handle, snapshot }): ProcessSummary => ({
+    ...baseStatusFields({ handle, snapshot }),
+    uptimeMs: (snapshot.exitedAt ?? now) - handle.startedAt,
+    cwd: handle.displayCwd,
+    command: handle.command,
+  }));
 });

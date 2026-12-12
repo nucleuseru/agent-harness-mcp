@@ -1,45 +1,48 @@
-import { Array as Arr, Context, Effect, FileSystem, Layer, Path, Result } from "effect";
+import {
+  Array as Arr,
+  Context,
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Result,
+} from "effect";
 
-import { stripAnsi } from "../../shared/ansi";
+import { WorkspaceConfig } from "../../workspace/config";
 import { WorkspaceGuard } from "../../workspace/confinement";
-import { hostSecretValues, redactSecrets } from "../../workspace/env-scrub";
-import { capWithSpill, type OutputPolicy } from "../../workspace/output-spill";
-import { coalesceMultimodalBlocks } from "../tools/agent-tool-adapter";
-import { type MultimodalResultType, ToolExecutionError } from "../tools/read-definitions";
+import { SubtreeAgents } from "../../workspace/subtree-agents";
+import { TaskStore } from "../../workspace/tasks";
+import { currentSessionPrefix, TrajectoryLogger } from "../logging";
+import { ToolExecutionError } from "../tools/read-definitions";
 import { LoopGuard } from "./loop-guard";
+import {
+  type ApplyPolicy,
+  blocksShape,
+  byteLength,
+  type CleanText,
+  makeApplyPolicy,
+  makeCleanText,
+  type MultimodalResultType,
+  type OutputShape,
+  textShape,
+  TOOL_OUTPUT_POLICIES,
+} from "./output-policy";
+import { TaskAnchor } from "./task-anchor";
 
-const KIB = 1024;
-
-/** Per-tool inline output caps; tools not listed are only sanitized. */
-/** @stability unstable */
-export const TOOL_OUTPUT_POLICIES: Readonly<Record<string, OutputPolicy>> = {
-  read_many: { maxBytes: 40 * KIB, strategy: "head" },
-  bash: { maxBytes: 16 * KIB, strategy: "head_tail" },
-  process_read: { maxBytes: 16 * KIB, strategy: "head_tail" },
-  verify: { maxBytes: 36 * KIB, strategy: "head_tail" },
-  grep: { maxBytes: 16 * KIB, strategy: "head" },
-  find: { maxBytes: 16 * KIB, strategy: "head" },
-};
+export { TOOL_OUTPUT_POLICIES };
 
 type Handler<P, A, R> = (params: P) => Effect.Effect<A, ToolExecutionError, R>;
-type CleanText = (text: string) => string;
-type ApplyPolicy = (tool: string, clean: string) => Effect.Effect<string>;
-type CheckBefore = (tool: string, params: unknown) => Effect.Effect<void, ToolExecutionError>;
-type VerdictFor = (
-  tool: string,
-  params: unknown,
-  output: string,
-  failed: boolean,
-) => Effect.Effect<string | undefined, ToolExecutionError>;
 
-interface SanitizedOutput<A> {
-  readonly output: A;
-  readonly fingerprintText: string;
-}
-
-interface OutputShape<A> {
-  readonly sanitize: (output: A) => Effect.Effect<SanitizedOutput<A>>;
-  readonly annotate: (output: A, notice: string) => A;
+interface MiddlewareRuntime {
+  readonly rootRealPath: string;
+  readonly cleanText: CleanText;
+  readonly applyPolicy: ApplyPolicy;
+  readonly loopGuard: LoopGuard["Service"];
+  readonly taskAnchor: TaskAnchor["Service"];
+  readonly subtreeAgents: SubtreeAgents["Service"];
+  readonly trajectory: TrajectoryLogger["Service"];
 }
 
 /** @stability unstable */
@@ -51,144 +54,171 @@ export interface ToolMiddlewareService {
   ) => Handler<P, MultimodalResultType, R>;
 }
 
-const blocksToText = (blocks: MultimodalResultType): string =>
-  Arr.join(
-    Arr.filterMap(blocks, (block) =>
-      block.type === "text" ? Result.succeed(block.text) : Result.failVoid,
+const runPreCheck = (rt: MiddlewareRuntime, tool: string, params: unknown, sessionPrefix: string) =>
+  rt.loopGuard.checkBefore({ tool, args: params }).pipe(
+    Effect.flatMap((verdict) =>
+      verdict.level === "break"
+        ? rt.trajectory
+            .record({
+              tool,
+              args: params,
+              durationMs: 0,
+              rawBytes: 0,
+              outputBytes: byteLength(verdict.message),
+              isError: true,
+              loopLevel: "break",
+              sessionPrefix,
+            })
+            .pipe(Effect.andThen(ToolExecutionError.make({ tool, message: verdict.message })))
+        : Effect.void,
     ),
-    "\n",
   );
 
-const annotateBlocks = (blocks: MultimodalResultType, notice: string): MultimodalResultType => {
-  const coalesced = coalesceMultimodalBlocks(blocks);
-  const [first, ...rest] = coalesced;
-  return first !== undefined && first.type === "text"
-    ? Arr.prepend(rest, { type: "text", text: `${first.text}\n\n${notice}` })
-    : Arr.prepend(coalesced, { type: "text", text: notice });
-};
-
-const makeCleanText =
-  (secrets: ReadonlyArray<string>): CleanText =>
-  (text) =>
-    redactSecrets({ text: stripAnsi(text), secretValues: secrets });
-
-const makeApplyPolicy = (deps: {
-  readonly fs: FileSystem.FileSystem;
-  readonly pathService: Path.Path;
-  readonly rootRealPath: string;
-}): ApplyPolicy => {
-  const { fs, pathService, rootRealPath } = deps;
-  return (tool, clean) => {
-    const policy = TOOL_OUTPUT_POLICIES[tool];
-    return policy === undefined
-      ? Effect.succeed(clean)
-      : capWithSpill({ fs, pathService, rootRealPath, tool, text: clean, policy });
+const collectNotices = Effect.fnUntraced(function* (params: {
+  readonly rt: MiddlewareRuntime;
+  readonly tool: string;
+  readonly args: unknown;
+  readonly fingerprintText: string;
+  readonly failed: boolean;
+}) {
+  const { rt, tool, args, fingerprintText, failed } = params;
+  const verdict = yield* rt.loopGuard.record({
+    tool,
+    args,
+    output: fingerprintText,
+    failed,
+    rootRealPath: rt.rootRealPath,
+  });
+  if (verdict.level === "break") {
+    return { loopLevel: "break" as const, breakMessage: verdict.message, notice: undefined };
+  }
+  const notices: Array<string> = [];
+  if (verdict.level === "nudge") {
+    notices.push(verdict.message);
+  }
+  const subtree = failed
+    ? Option.none<string>()
+    : yield* rt.subtreeAgents.collectForCall(tool, args);
+  if (Option.isSome(subtree)) {
+    notices.push(subtree.value);
+  }
+  const anchor = yield* rt.taskAnchor.afterCall({
+    tool,
+    params: args,
+    output: fingerprintText,
+    failed,
+    rootRealPath: rt.rootRealPath,
+  });
+  if (Option.isSome(anchor)) {
+    notices.push(anchor.value);
+  }
+  return {
+    loopLevel: verdict.level,
+    breakMessage: undefined,
+    notice: notices.length === 0 ? undefined : Arr.join(notices, "\n\n"),
   };
-};
+});
 
-const makeCheckBefore =
-  (loopGuard: LoopGuard["Service"]): CheckBefore =>
-  (tool, params) =>
-    loopGuard
-      .checkBefore({ tool, args: params })
-      .pipe(
-        Effect.flatMap((verdict) =>
-          verdict.level === "break"
-            ? ToolExecutionError.make({ tool, message: verdict.message })
-            : Effect.void,
-        ),
-      );
-
-const makeVerdictFor =
-  (loopGuard: LoopGuard["Service"], rootRealPath: string): VerdictFor =>
-  (tool, params, output, failed) =>
-    loopGuard
-      .record({ tool, args: params, output, failed, rootRealPath })
-      .pipe(
-        Effect.flatMap((verdict) =>
-          verdict.level === "break"
-            ? ToolExecutionError.make({ tool, message: verdict.message })
-            : Effect.succeed(verdict.level === "nudge" ? verdict.message : undefined),
-        ),
-      );
+const handleFailureOutcome = Effect.fnUntraced(function* (params: {
+  readonly rt: MiddlewareRuntime;
+  readonly tool: string;
+  readonly args: unknown;
+  readonly rawMessage: string;
+  readonly durationMs: number;
+  readonly sessionPrefix: string;
+}) {
+  const { rt, tool, args, rawMessage, durationMs, sessionPrefix } = params;
+  const clean = rt.cleanText(rawMessage);
+  const message = yield* rt.applyPolicy(tool, clean);
+  const post = yield* collectNotices({ rt, tool, args, fingerprintText: clean, failed: true });
+  const finalMsg =
+    post.breakMessage ?? (post.notice === undefined ? message : `${message}\n\n${post.notice}`);
+  yield* rt.trajectory.record({
+    tool,
+    args,
+    durationMs,
+    rawBytes: byteLength(clean),
+    outputBytes: byteLength(finalMsg),
+    isError: true,
+    loopLevel: post.loopLevel,
+    sessionPrefix,
+  });
+  return yield* ToolExecutionError.make({ tool, message: finalMsg });
+});
 
 const makeWrap =
-  (
-    cleanText: CleanText,
-    applyPolicy: ApplyPolicy,
-    checkBefore: CheckBefore,
-    verdictFor: VerdictFor,
-  ) =>
+  (rt: MiddlewareRuntime) =>
   <A>(tool: string, shape: OutputShape<A>) =>
   <P, R>(handler: Handler<P, A, R>): Handler<P, A, R> =>
     Effect.fn(`ToolMiddleware.${tool}`)(function* (params: P) {
-      yield* checkBefore(tool, params);
-      const outcome = yield* Effect.result(handler(params));
+      const sessionPrefix = yield* currentSessionPrefix;
+      yield* runPreCheck(rt, tool, params, sessionPrefix);
+      const [duration, outcome] = yield* handler(params).pipe(Effect.result, Effect.timed);
+      const durationMs = Math.round(Duration.toMillis(duration));
       if (Result.isFailure(outcome)) {
-        const clean = cleanText(outcome.failure.message);
-        const message = yield* applyPolicy(tool, clean);
-        const notice = yield* verdictFor(tool, params, clean, true);
-        return yield* ToolExecutionError.make({
+        return yield* handleFailureOutcome({
+          rt,
           tool,
-          message: notice === undefined ? message : `${message}\n\n${notice}`,
+          args: params,
+          rawMessage: outcome.failure.message,
+          durationMs,
+          sessionPrefix,
         });
       }
-      const { output, fingerprintText } = yield* shape.sanitize(outcome.success);
-      const notice = yield* verdictFor(tool, params, fingerprintText, false);
-      return notice === undefined ? output : shape.annotate(output, notice);
+      const { output, fingerprintText, outputBytes } = yield* shape.sanitize(outcome.success);
+      const post = yield* collectNotices({
+        rt,
+        tool,
+        args: params,
+        fingerprintText,
+        failed: false,
+      });
+      const finalBytes =
+        post.breakMessage === undefined
+          ? outputBytes + (post.notice === undefined ? 0 : byteLength(post.notice))
+          : byteLength(post.breakMessage);
+      yield* rt.trajectory.record({
+        tool,
+        args: params,
+        durationMs,
+        rawBytes: byteLength(fingerprintText),
+        outputBytes: finalBytes,
+        isError: post.breakMessage !== undefined,
+        loopLevel: post.loopLevel,
+        sessionPrefix,
+      });
+      if (post.breakMessage !== undefined) {
+        return yield* ToolExecutionError.make({ tool, message: post.breakMessage });
+      }
+      return post.notice === undefined ? output : shape.annotate(output, post.notice);
     });
-
-const textShape = (
-  tool: string,
-  cleanText: CleanText,
-  applyPolicy: ApplyPolicy,
-): OutputShape<string> => ({
-  sanitize: (raw) => {
-    const clean = cleanText(raw);
-    return applyPolicy(tool, clean).pipe(
-      Effect.map((output) => ({ output, fingerprintText: clean })),
-    );
-  },
-  annotate: (output, notice) => `${output}\n\n${notice}`,
-});
-
-const blocksShape = (
-  tool: string,
-  cleanText: CleanText,
-  applyPolicy: ApplyPolicy,
-): OutputShape<MultimodalResultType> => ({
-  sanitize: (raw) => {
-    const clean = cleanText(blocksToText(raw));
-    return applyPolicy(tool, clean).pipe(
-      Effect.map((text) => ({
-        output: Arr.appendAll(
-          text.length > 0 ? [{ type: "text" as const, text }] : [],
-          Arr.filter(raw, (block) => block.type !== "text"),
-        ),
-        fingerprintText: clean,
-      })),
-    );
-  },
-  annotate: annotateBlocks,
-});
 
 const makeService = Effect.gen(function* () {
   const guard = yield* WorkspaceGuard;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const loopGuard = yield* LoopGuard;
-  const cleanText = makeCleanText(hostSecretValues());
+  const taskAnchor = yield* TaskAnchor;
+  const subtreeAgents = yield* SubtreeAgents;
+  const trajectory = yield* TrajectoryLogger;
+  const maybeConfig = yield* Effect.serviceOption(WorkspaceConfig);
+  const envAllowlist = Option.isSome(maybeConfig) ? maybeConfig.value.bashEnvAllowlist : [];
+
+  const cleanText = makeCleanText(envAllowlist);
   const applyPolicy = makeApplyPolicy({ fs, pathService, rootRealPath: guard.rootRealPath });
-  const wrap = makeWrap(
+  const wrap = makeWrap({
+    rootRealPath: guard.rootRealPath,
     cleanText,
     applyPolicy,
-    makeCheckBefore(loopGuard),
-    makeVerdictFor(loopGuard, guard.rootRealPath),
-  );
+    loopGuard,
+    taskAnchor,
+    subtreeAgents,
+    trajectory,
+  });
 
   return ToolMiddleware.of({
-    text: (tool, handler) => wrap(tool, textShape(tool, cleanText, applyPolicy))(handler),
-    blocks: (tool, handler) => wrap(tool, blocksShape(tool, cleanText, applyPolicy))(handler),
+    text: (tool, handler) => wrap(tool, textShape({ tool, cleanText, applyPolicy }))(handler),
+    blocks: (tool, handler) => wrap(tool, blocksShape({ tool, cleanText, applyPolicy }))(handler),
   });
 });
 
@@ -199,5 +229,9 @@ export class ToolMiddleware extends Context.Service<ToolMiddleware, ToolMiddlewa
   /** @stability unstable */
   static readonly layer = Layer.effect(ToolMiddleware, makeService).pipe(
     Layer.provide(LoopGuard.layer),
+    Layer.provide(TaskAnchor.layer),
+    Layer.provide(TaskStore.layer),
+    Layer.provide(SubtreeAgents.layer),
+    Layer.provide(TrajectoryLogger.layer),
   );
 }

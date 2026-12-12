@@ -20,6 +20,10 @@ export interface RunBashInput {
   readonly cwd: string;
   readonly command: string;
   readonly timeoutSeconds?: number | undefined;
+  readonly envAllowlist?: ReadonlyArray<string> | undefined;
+  readonly prepareCommand?:
+    | ((command: string) => Effect.Effect<string, { readonly message: string }>)
+    | undefined;
 }
 
 const collectBoundedStream = Effect.fnUntraced(function* <E>(stream: Stream.Stream<Uint8Array, E>) {
@@ -63,13 +67,14 @@ const runCommand = (
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
   cwd: string,
   command: string,
+  envAllowlist?: ReadonlyArray<string>,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
       const proc = ChildProcess.make(command, {
         cwd,
         shell: true,
-        env: scrubbedHostEnv(),
+        env: scrubbedHostEnv(envAllowlist),
         extendEnv: false,
       });
       const handle = yield* spawner.spawn(proc);
@@ -97,12 +102,19 @@ const formatExitFailure = (output: string, exitCode: number): string => {
 export const runWorkspaceBash = Effect.fn("WorkspaceBash.run")(function* (
   input: RunBashInput,
 ): Effect.fn.Return<string, BashExecutionError> {
-  const { spawner, cwd, command, timeoutSeconds } = input;
+  const { spawner, cwd, command, timeoutSeconds, envAllowlist, prepareCommand } = input;
   if (Str.trim(command).length === 0) {
     return yield* BashExecutionError.make({ message: "command must not be empty" });
   }
 
-  const base = runCommand(spawner, cwd, command);
+  const effectiveCommand =
+    prepareCommand === undefined
+      ? command
+      : yield* prepareCommand(command).pipe(
+          Effect.mapError((error) => BashExecutionError.make({ message: error.message })),
+        );
+
+  const base = runCommand(spawner, cwd, effectiveCommand, envAllowlist);
   const hasTimeout =
     timeoutSeconds !== undefined && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0;
   let outcome: Option.Option<{ readonly output: string; readonly exitCode: number }>;

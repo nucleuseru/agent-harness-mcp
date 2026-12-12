@@ -77,16 +77,23 @@ const hostEnv = (): EnvRecord => process.env;
 
 /** Host environment with sensitive variables removed, for child processes. */
 /** @stability unstable */
-export const scrubbedHostEnv = (): Record<string, string> => {
+export const scrubbedHostEnv = (
+  extraAllowlist: ReadonlyArray<string> = [],
+): Record<string, string> => {
   const env = hostEnv();
-  return scrubEnv({ env, allowlist: parseAllowlist(env[ALLOWLIST_VARIABLE]) });
+  return scrubEnv({
+    env,
+    allowlist: [...parseAllowlist(env[ALLOWLIST_VARIABLE]), ...extraAllowlist],
+  });
 };
 
 /** Secret values currently present in the host environment that children must not see. */
 /** @stability unstable */
-export const hostSecretValues = (): ReadonlyArray<string> => {
+export const hostSecretValues = (
+  extraAllowlist: ReadonlyArray<string> = [],
+): ReadonlyArray<string> => {
   const env = hostEnv();
-  return sensitiveEnvValues(env, parseAllowlist(env[ALLOWLIST_VARIABLE]));
+  return sensitiveEnvValues(env, [...parseAllowlist(env[ALLOWLIST_VARIABLE]), ...extraAllowlist]);
 };
 
 const longestFirst = Order.mapInput(Order.Number, (value: string) => -value.length);

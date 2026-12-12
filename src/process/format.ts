@@ -36,6 +36,30 @@ export const compileReadyRegex = (
 export type ProcessStatus = "running" | "exited";
 export type StopSignal = "SIGTERM" | "SIGINT" | "SIGKILL";
 
+export interface SpawnHandleInput {
+  readonly id: string;
+  readonly command: string;
+  readonly execCommand?: string | undefined;
+  readonly cwd: string;
+  readonly displayCwd: string;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly envAllowlist?: ReadonlyArray<string> | undefined;
+}
+
+export interface ProcessSnapshot {
+  readonly status: ProcessStatus;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly exitedAt: number | undefined;
+  readonly stdinClosed: boolean;
+  readonly nextCursor: number;
+  readonly revision: number;
+}
+
+export interface WriteStdinOptions {
+  readonly closeStdin?: boolean | undefined;
+}
+
 export interface StartProcessOptions {
   readonly command: string;
   readonly cwd?: string | undefined;
