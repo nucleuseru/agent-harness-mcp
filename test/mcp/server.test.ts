@@ -62,6 +62,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("MCP /health and origin
     }),
   );
 
+  it.effect("uses the workspace directory name as the MCP server name", () =>
+    Effect.gen(function* () {
+      const { workspaceDir } = yield* createServerWorkspace();
+      const app = yield* acquireTestApp(makeConfig({ cwd: workspaceDir, readOnly: true }));
+
+      const initialized = yield* initializeSession({ handler: app.handler });
+      expect(initialized.response.status).toBe(200);
+      expect(initialized.serverName).toBe("workspace");
+    }),
+  );
+
   it.effect("enforces allowedOrigins and accepts https://gemini.google.com", () =>
     Effect.gen(function* () {
       const { workspaceDir } = yield* createServerWorkspace();

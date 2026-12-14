@@ -2,7 +2,7 @@
 import { createServer } from "node:http";
 
 import { NodeHttpServer, NodeServices } from "@effect/platform-node";
-import { Effect, Layer, String as Str } from "effect";
+import { Effect, Layer, Path, String as Str } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -62,6 +62,11 @@ const requireOriginMiddleware = HttpRouter.use((router) =>
   ),
 );
 
+const resolveServerName = (pathService: Path.Path, rootRealPath: string): string => {
+  const dirName = pathService.basename(rootRealPath);
+  return dirName.length > 0 ? dirName : rootRealPath;
+};
+
 const makeHealthRouteLayer = (config: ServerConfig) =>
   HttpRouter.add(
     "GET",
@@ -98,9 +103,10 @@ export const makeMcpRoutesLayer = (config: ServerConfig) => {
   return Layer.unwrap(
     Effect.gen(function* () {
       const guard = yield* WorkspaceGuard;
+      const pathService = yield* Path.Path;
       const snapshot = yield* collectWorkspaceSnapshot(guard);
       const mcpLayer = McpServer.layerHttp({
-        name: "Agent Harness MCP",
+        name: resolveServerName(pathService, guard.rootRealPath),
         version: APP_VERSION,
         instructions: formatWorkspaceInstructions({
           cwd: config.cwd,

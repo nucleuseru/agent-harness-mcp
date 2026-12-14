@@ -121,14 +121,17 @@ export const initializeSession = Effect.fn("McpTestClient.initializeSession")(fu
     },
     ...(params.origin === undefined ? {} : { origin: params.origin }),
   });
-  const resultObj =
-    Predicate.isObject(json.result) && "instructions" in json.result
-      ? (json.result as { readonly instructions?: unknown })
-      : undefined;
+  const resultObj = Predicate.isObject(json.result)
+    ? (json.result as { readonly instructions?: unknown; readonly serverInfo?: unknown })
+    : undefined;
+  const serverInfo = Predicate.isObject(resultObj?.serverInfo)
+    ? (resultObj.serverInfo as { readonly name?: unknown })
+    : undefined;
   return {
     response,
     sessionId: response.headers.get("mcp-session-id"),
     instructions: Predicate.isString(resultObj?.instructions) ? resultObj.instructions : "",
+    serverName: Predicate.isString(serverInfo?.name) ? serverInfo.name : "",
   };
 });
 
