@@ -1,13 +1,14 @@
+#!/usr/bin/env node
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Path, Schema, String as Str } from "effect";
 import { Command, Flag } from "effect/cli";
 
 import { makeCliLoggerLayer } from "./mcp/logging";
 import { makeHttpServerLayer, type ServerConfig } from "./mcp/server";
+import { APP_VERSION } from "./shared/version";
 import { resolveAvailablePort } from "./tui/port";
 import { runTuiApp } from "./tui/runner";
 
-const VERSION = "0.0.0";
 const DEFAULT_ALLOWED_ORIGINS = ["https://gemini.google.com"] as const;
 
 const PortSchema = Schema.FiniteFromString.pipe(
@@ -142,7 +143,7 @@ const cli = Command.make(
 
 cli.pipe(
   Command.run({
-    version: VERSION,
+    version: APP_VERSION,
   }),
   Effect.provide(NodeServices.layer),
   NodeRuntime.runMain,

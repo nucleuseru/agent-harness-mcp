@@ -6,6 +6,7 @@ import { Effect, Layer, String as Str } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { APP_VERSION } from "../shared/version";
 import { WorkspaceGuard } from "../workspace/confinement";
 import { collectWorkspaceSnapshot, formatWorkspaceInstructions } from "../workspace/context";
 import { CommandSandbox } from "../workspace/sandbox";
@@ -100,7 +101,7 @@ export const makeMcpRoutesLayer = (config: ServerConfig) => {
       const snapshot = yield* collectWorkspaceSnapshot(guard);
       const mcpLayer = McpServer.layerHttp({
         name: "Agent Harness MCP",
-        version: "0.0.0",
+        version: APP_VERSION,
         instructions: formatWorkspaceInstructions({
           cwd: config.cwd,
           readOnly: config.readOnly,

@@ -1,12 +1,20 @@
 {
   "name": "agent-harness-mcp",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Agent Harness MCP server for agentic coding workflows",
+  "bin": {
+    "agent-harness-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/index.js.map"
+  ],
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outdir=dist --sourcemap",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outdir=dist --sourcemap && chmod +x dist/index.js",
+    "prepack": "npm run build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
@@ -14,7 +22,7 @@
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check",
-    "prepare": "effect-tsgo patch --typescript --oxlint"
+    "prepare": "command -v effect-tsgo >/dev/null 2>&1 && effect-tsgo patch --typescript --oxlint || true"
   },
   "dependencies": {
     "@effect/platform-node": "^4.2.1",
@@ -30,5 +38,8 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }
