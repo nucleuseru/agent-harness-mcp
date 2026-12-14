@@ -7,17 +7,27 @@ import {
   type LogLevel,
   Option,
   Predicate,
-  Record as Rec,
   References,
   Schema,
   String as Str,
 } from "effect";
-import { FetchHttpClient, HttpRouter, HttpServerRequest } from "effect/http";
-import { Otlp, OtlpSerialization } from "effect/observability";
+import { HttpRouter, HttpServerRequest } from "effect/http";
 
-import { type TrajectoryEntry, TrajectoryLogger, type TrajectoryLoggerService } from "./trajectory";
+import {
+  type HarnessEvent,
+  HarnessEventBus,
+  type HarnessEventBusService,
+  summarizeToolArgs,
+  summarizeToolOutput,
+} from "./events";
 
-export { type TrajectoryEntry, TrajectoryLogger, type TrajectoryLoggerService };
+export {
+  type HarnessEvent,
+  HarnessEventBus,
+  type HarnessEventBusService,
+  summarizeToolArgs,
+  summarizeToolOutput,
+};
 
 const SESSION_PREFIX_LENGTH = 8;
 
@@ -94,15 +104,26 @@ export const httpLoggingMiddleware = HttpRouter.use((router) =>
           ),
         ),
       );
+      const durationMs = Math.round(Duration.toMillis(duration));
       yield* Effect.logInfo("HTTP request completed", {
         method: request.method,
         path: request.url,
         mcpMethod,
         ...(toolName === undefined ? {} : { toolName }),
         status: response.status,
-        durationMs: Math.round(Duration.toMillis(duration)),
+        durationMs,
         session,
       });
+      const maybeBus = yield* Effect.serviceOption(HarnessEventBus);
+      if (Option.isSome(maybeBus)) {
+        yield* maybeBus.value.publish({
+          kind: "session_event",
+          sessionPrefix: session,
+          mcpMethod,
+          status: response.status,
+          durationMs,
+        });
+      }
       return response;
     }),
   ),
@@ -119,7 +140,7 @@ const LEVEL_MAP: Readonly<Record<string, LogLevel.LogLevel>> = {
   none: "None",
 };
 
-export const parseLogLevel = (raw: string): LogLevel.LogLevel =>
+const parseLogLevel = (raw: string): LogLevel.LogLevel =>
   LEVEL_MAP[Str.toLowerCase(Str.trim(raw))] ?? "Info";
 
 const stderrLogger = Logger.map(Logger.formatLogFmt, (line) => {
@@ -143,41 +164,29 @@ export const makeCliLoggerLayer = (options: {
   );
 };
 
-const hasExplicitOtlpSignalExporter = (
-  env: Readonly<Record<string, string | undefined>>,
-): boolean =>
-  Arr.some(
-    ["OTEL_TRACES_EXPORTER", "OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER"],
-    (key) => Predicate.isString(env[key]) && Str.trim(env[key]).length > 0,
-  );
+const formatLogPart = (part: unknown): string => (Predicate.isString(part) ? part : `${part}`);
 
 /**
- * Opt-in Effect v4 OTLP observability layer activated whenever `OTEL_EXPORTER_OTLP_ENDPOINT`
- * is set in the environment. Zero external OTel dependencies.
+ * Silences stderr logging in TUI mode and forwards warn/error logs to the TUI event bus.
  *
  * @stability unstable
  */
-export const makeOtlpLayer = (
-  envOverride?: Readonly<Record<string, string | undefined>>,
-): Layer.Layer<never> => {
-  const env: Readonly<Record<string, string | undefined>> =
-    envOverride ??
-    Rec.fromEntries(Arr.filter(Rec.toEntries(process.env), (entry) => entry[1] !== undefined));
-  const endpoint = env["OTEL_EXPORTER_OTLP_ENDPOINT"];
-  if (!Predicate.isString(endpoint) || Str.trim(endpoint).length === 0) {
-    return Layer.empty;
-  }
-  const resource = { serviceName: "web-agent-harness", serviceVersion: "0.0.0" };
-  const baseLayer = hasExplicitOtlpSignalExporter(env)
-    ? Otlp.layerFromConfig({ resource, loggerMergeWithExisting: true }).pipe(
-        Layer.provide(OtlpSerialization.layerJson),
-        Layer.provide(FetchHttpClient.layer),
-      )
-    : Otlp.layerJson({
-        baseUrl: Str.trim(endpoint),
-        resource,
-        loggerMergeWithExisting: true,
-      }).pipe(Layer.provide(FetchHttpClient.layer));
-
-  return baseLayer.pipe(Layer.catchCause(() => Layer.empty));
+export const makeTuiLoggerLayer = (eventBus: HarnessEventBusService) => {
+  const tuiLogger = Logger.make(({ date, logLevel, message }) => {
+    const text = Arr.isArray(message)
+      ? Arr.join(Arr.map(message, formatLogPart), " ")
+      : formatLogPart(message);
+    Effect.runFork(
+      eventBus.publish({
+        kind: "log_event",
+        level: logLevel,
+        message: text,
+        timestampMs: date.getTime(),
+      }),
+    );
+  });
+  return Layer.mergeAll(
+    Logger.layer([tuiLogger]),
+    Layer.succeed(References.MinimumLogLevel, "Warn"),
+  );
 };

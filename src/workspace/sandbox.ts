@@ -1,7 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 
 import { formatUnknownError } from "../shared/errors";
-import { WorkspaceConfig } from "./config";
 import { WorkspaceGuard } from "./confinement";
 import {
   initializeSandboxManager,
@@ -17,54 +16,20 @@ export interface CommandSandboxService {
   readonly prepareCommand: (command: string) => Effect.Effect<string, SandboxError>;
 }
 
-const compileDeniedPatterns = (
-  patterns: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<{ readonly raw: string; readonly regex: RegExp }>, SandboxError> =>
-  Effect.forEach(
-    patterns,
-    (raw) =>
-      Effect.try({
-        try: () => ({ raw, regex: new RegExp(raw, "iu") }),
-        catch: (error) =>
-          SandboxError.make({
-            message: `Invalid bash.deniedPatterns regex '/${raw}/': ${formatUnknownError(error)}`,
-          }),
-      }),
-    { concurrency: 1 },
-  );
-
-const assertNotDenied = (
-  command: string,
-  denied: ReadonlyArray<{ readonly raw: string; readonly regex: RegExp }>,
-): Effect.Effect<void, SandboxError> => {
-  for (const pattern of denied) {
-    if (pattern.regex.test(command)) {
-      return Effect.fail(
-        SandboxError.make({
-          message: `Command blocked by bash.deniedPatterns rule /${pattern.raw}/`,
-        }),
-      );
-    }
-  }
-  return Effect.void;
-};
-
-const makeCommandSandboxService = Effect.fn("CommandSandbox.make")(function* (
-  loadRuntime?: SandboxRuntimeLoader,
-) {
-  const config = yield* WorkspaceConfig;
-  const guard = yield* WorkspaceGuard;
-  const denied = yield* compileDeniedPatterns(config.bashDeniedPatterns);
-
-  if (!config.sandboxEnabled) {
+const makeCommandSandboxService = Effect.fn("CommandSandbox.make")(function* (params: {
+  readonly enabled: boolean;
+  readonly loadRuntime?: SandboxRuntimeLoader | undefined;
+}) {
+  if (!params.enabled) {
     return CommandSandbox.of({
       enabled: false,
-      prepareCommand: (command) => assertNotDenied(command, denied).pipe(Effect.as(command)),
+      prepareCommand: (command) => Effect.succeed(command),
     });
   }
 
+  const guard = yield* WorkspaceGuard;
   const manager = yield* Effect.acquireRelease(
-    initializeSandboxManager({ rootRealPath: guard.rootRealPath, config, loadRuntime }),
+    initializeSandboxManager({ rootRealPath: guard.rootRealPath, loadRuntime: params.loadRuntime }),
     (mgr) =>
       mgr.reset === undefined
         ? Effect.void
@@ -77,39 +42,29 @@ const makeCommandSandboxService = Effect.fn("CommandSandbox.make")(function* (
   return CommandSandbox.of({
     enabled: true,
     prepareCommand: (command) =>
-      assertNotDenied(command, denied).pipe(
-        Effect.andThen(
-          Effect.tryPromise({
-            try: () => manager.wrapWithSandbox(command),
-            catch: (error) =>
-              SandboxError.make({
-                message: `OS sandbox failed to wrap command (fail-closed): ${formatUnknownError(error)}`,
-              }),
+      Effect.tryPromise({
+        try: () => manager.wrapWithSandbox(command),
+        catch: (error) =>
+          SandboxError.make({
+            message: `OS sandbox failed to wrap command (fail-closed): ${formatUnknownError(error)}`,
           }),
-        ),
-      ),
+      }),
   });
 });
 
 /**
- * Enforces `bash.deniedPatterns` guardrails and optional OS-level command sandboxing via
- * `@anthropic-ai/sandbox-runtime` (failing closed when sandbox dependencies are unavailable).
+ * Optional OS-level command sandboxing via `@anthropic-ai/sandbox-runtime`
+ * (failing closed when enabled and sandbox dependencies are unavailable).
  *
  * @stability unstable
  */
 export class CommandSandbox extends Context.Service<CommandSandbox, CommandSandboxService>()(
-  "web-agent-harness/workspace/sandbox/CommandSandbox",
+  "agent-harness-mcp/workspace/sandbox/CommandSandbox",
 ) {
   /** @stability unstable */
-  static readonly makeLayer = (
+  static readonly layer = (
+    enabled: boolean,
     loadRuntime?: SandboxRuntimeLoader,
-  ): Layer.Layer<CommandSandbox, SandboxError, WorkspaceConfig | WorkspaceGuard> =>
-    Layer.effect(CommandSandbox, makeCommandSandboxService(loadRuntime));
-
-  /** @stability unstable */
-  static readonly layer: Layer.Layer<
-    CommandSandbox,
-    SandboxError,
-    WorkspaceConfig | WorkspaceGuard
-  > = CommandSandbox.makeLayer();
+  ): Layer.Layer<CommandSandbox, SandboxError, WorkspaceGuard> =>
+    Layer.effect(CommandSandbox, makeCommandSandboxService({ enabled, loadRuntime }));
 }

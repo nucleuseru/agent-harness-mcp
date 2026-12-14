@@ -2,7 +2,6 @@ import {
   Array as Arr,
   Effect,
   type FileSystem,
-  Option,
   type Path,
   Predicate,
   Schema,
@@ -12,31 +11,15 @@ import {
 import { formatUnknownError, WorkspacePathError } from "../shared/errors";
 import { isProtectedWritePath } from "./protected-paths";
 
-export {
-  moveContainedPath,
-  type MoveOptions,
-  removeContainedPath,
-  type RemoveOptions,
-} from "./mutation-ops";
-
 export interface ResolvePathOptions {
   readonly allowMissingLeaf?: boolean;
   /** `write` additionally rejects protected paths (git hooks/config, dotenv files, keys). */
   readonly intent?: "read" | "write";
-  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
-}
-
-export interface ContainedPathResolver {
-  readonly rootRealPath: string;
-  readonly resolveContainedPath: (
-    targetPath: string,
-    options?: ResolvePathOptions,
-  ) => Effect.Effect<string, WorkspacePathError>;
 }
 
 const isWorkspacePathError = Schema.is(WorkspacePathError);
 
-export const isNotFoundError = (error: unknown): boolean =>
+const isNotFoundError = (error: unknown): boolean =>
   Predicate.isObject(error) &&
   "_tag" in error &&
   error["_tag"] === "PlatformError" &&
@@ -50,7 +33,7 @@ const isLexicallyInside = (pathService: Path.Path, root: string, target: string)
   return relative === "" || (!Str.startsWith("..")(relative) && !pathService.isAbsolute(relative));
 };
 
-export const toWorkspaceError = (params: {
+const toWorkspaceError = (params: {
   readonly rootRealPath: string;
   readonly targetPath: string;
   readonly error: unknown;
@@ -120,41 +103,6 @@ const resolveMissingLeaf = (params: {
     ),
   );
 
-/** @stability unstable */
-export const assertSafeFindPattern = (params: {
-  readonly pathService: Path.Path;
-  readonly rootRealPath: string;
-  readonly pattern: string;
-}): Effect.Effect<string, WorkspacePathError> => {
-  const { pathService, rootRealPath, pattern } = params;
-  const normalized = Str.replaceAll("\\", "/")(pattern);
-  if (
-    pathService.isAbsolute(pattern) ||
-    Str.startsWith("/")(normalized) ||
-    /^[a-zA-Z]:\//u.test(normalized)
-  ) {
-    return Effect.fail(
-      WorkspacePathError.make({
-        path: pattern,
-        root: rootRealPath,
-        message: `Find pattern '${pattern}' must be relative to the workspace root`,
-      }),
-    );
-  }
-
-  if (Arr.contains(Str.split("/")(normalized), "..")) {
-    return Effect.fail(
-      WorkspacePathError.make({
-        path: pattern,
-        root: rootRealPath,
-        message: `Find pattern '${pattern}' must not traverse parent directories ('..')`,
-      }),
-    );
-  }
-
-  return Effect.succeed(pattern);
-};
-
 interface ResolvePathParams {
   readonly fs: FileSystem.FileSystem;
   readonly pathService: Path.Path;
@@ -203,14 +151,10 @@ const assertWritable = (params: {
   readonly rootRealPath: string;
   readonly targetPath: string;
   readonly candidates: ReadonlyArray<string>;
-  readonly extraProtectedPaths?: ReadonlyArray<string> | undefined;
 }): Effect.Effect<void, WorkspacePathError> => {
-  const { pathService, rootRealPath, targetPath, candidates, extraProtectedPaths } = params;
+  const { pathService, rootRealPath, targetPath, candidates } = params;
   const protectedHit = Arr.some(candidates, (candidate) =>
-    isProtectedWritePath({
-      relativePath: pathService.relative(rootRealPath, candidate),
-      extraProtectedPaths,
-    }),
+    isProtectedWritePath(pathService.relative(rootRealPath, candidate)),
   );
   return protectedHit
     ? Effect.fail(
@@ -236,59 +180,7 @@ export const resolveContainedPath = Effect.fn("WorkspaceGuard.resolveContainedPa
       rootRealPath,
       targetPath,
       candidates: [lexical, resolved],
-      extraProtectedPaths: params.options.extraProtectedPaths,
     });
   }
   return resolved;
 });
-
-/**
- * Confines a mutable entry path by its real parent directory while keeping the leaf symlink entry
- * un-dereferenced so move/delete operate on the link itself rather than its target.
- *
- * @stability unstable
- */
-export const resolveContainedEntryPath = Effect.fn("WorkspaceGuard.resolveContainedEntryPath")(
-  function* (params: ResolvePathParams): Effect.fn.Return<string, WorkspacePathError> {
-    const { fs, pathService, rootRealPath, targetPath, options } = params;
-    const candidate = pathService.resolve(rootRealPath, targetPath);
-    if (!isLexicallyInside(pathService, rootRealPath, candidate)) {
-      return yield* WorkspacePathError.make({
-        path: targetPath,
-        root: rootRealPath,
-        message: `Path '${targetPath}' escapes workspace root '${rootRealPath}'`,
-      });
-    }
-    if (candidate === rootRealPath) {
-      return rootRealPath;
-    }
-    const parentReal = yield* resolveRealPath({
-      fs,
-      pathService,
-      rootRealPath,
-      targetPath: pathService.dirname(candidate),
-      options: { allowMissingLeaf: options?.allowMissingLeaf ?? false },
-    });
-    const entryPath = pathService.join(parentReal, pathService.basename(candidate));
-    if (options?.allowMissingLeaf !== true) {
-      yield* fs
-        .lstat(entryPath)
-        .pipe(Effect.mapError((error) => toWorkspaceError({ rootRealPath, targetPath, error })));
-    }
-    if (options?.intent === "write") {
-      const realTarget = yield* fs.realPath(entryPath).pipe(Effect.option);
-      yield* assertWritable({
-        pathService,
-        rootRealPath,
-        targetPath,
-        candidates: [
-          candidate,
-          entryPath,
-          ...(Option.isSome(realTarget) ? [realTarget.value] : []),
-        ],
-        extraProtectedPaths: options.extraProtectedPaths,
-      });
-    }
-    return entryPath;
-  },
-);

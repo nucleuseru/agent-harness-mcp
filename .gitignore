@@ -2,3 +2,4 @@ node_modules
 dist
 .harness/outputs/
 .harness/traces/
+graphify-out

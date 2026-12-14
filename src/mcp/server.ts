@@ -6,11 +6,18 @@ import { Effect, Layer, String as Str } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { type ResolvedHarnessConfig, WorkspaceConfig } from "../workspace/config";
 import { WorkspaceGuard } from "../workspace/confinement";
 import { collectWorkspaceSnapshot, formatWorkspaceInstructions } from "../workspace/context";
-import { httpLoggingMiddleware, makeOtlpLayer } from "./logging";
-import { makeWorkspaceRegistrations } from "./registrations";
+import { CommandSandbox } from "../workspace/sandbox";
+import { HarnessEventBus, type HarnessEventBusService, httpLoggingMiddleware } from "./logging";
+import { ToolMiddleware } from "./middleware/tool-middleware";
+import {
+  CodingToolkit,
+  CodingToolkitHandlersLayer,
+  ReadOnlyToolkit,
+  ReadOnlyToolkitHandlersLayer,
+} from "./tools/index";
+import { toMcpContentBlocks } from "./tools/shared";
 
 export interface ServerConfig {
   readonly cwd: string;
@@ -21,7 +28,7 @@ export interface ServerConfig {
   readonly allowedOrigins: ReadonlyArray<string>;
   readonly requireOrigin?: boolean | undefined;
   readonly sandbox?: boolean | undefined;
-  readonly allowExternalBrowser?: boolean | undefined;
+  readonly eventBus?: HarnessEventBusService | undefined;
 }
 
 const MCP_PROTOCOLS = [
@@ -30,6 +37,11 @@ const MCP_PROTOCOLS = [
   McpProtocol.v2025_03_26,
   McpProtocol.v2026_07_28,
 ] as const;
+
+const CONTENT_MAPPERS = {
+  read: toMcpContentBlocks,
+  batch: toMcpContentBlocks,
+} as const;
 
 const isHealthPath = (url: string): boolean => url === "/health" || Str.startsWith("/health?")(url);
 
@@ -61,25 +73,33 @@ const makeHealthRouteLayer = (config: ServerConfig) =>
     }),
   );
 
-const buildConfiguredRoutesLayer = (params: {
-  readonly config: ServerConfig;
-  readonly workspaceConfig: ResolvedHarnessConfig;
-}) => {
-  const { config, workspaceConfig } = params;
-  const configLayer = Layer.succeed(WorkspaceConfig, workspaceConfig);
-  const workspaceLayer = WorkspaceGuard.layer(config.cwd, {
-    extraProtectedPaths: workspaceConfig.protectedPaths,
-  });
-  const baseLayer = Layer.mergeAll(workspaceLayer, configLayer).pipe(
+/** @stability unstable */
+export const makeMcpRoutesLayer = (config: ServerConfig) => {
+  const eventBusLayer =
+    config.eventBus === undefined ? Layer.empty : Layer.succeed(HarnessEventBus, config.eventBus);
+  const baseLayer = Layer.mergeAll(WorkspaceGuard.layer(config.cwd), eventBusLayer).pipe(
     Layer.provideMerge(NodeServices.layer),
   );
+  const registrations = config.readOnly
+    ? McpServer.toolkit(ReadOnlyToolkit, { content: CONTENT_MAPPERS }).pipe(
+        Layer.provide(ReadOnlyToolkitHandlersLayer),
+        Layer.provide(ToolMiddleware.layer.pipe(Layer.provideMerge(baseLayer))),
+      )
+    : McpServer.toolkit(CodingToolkit, { content: CONTENT_MAPPERS }).pipe(
+        Layer.provide(CodingToolkitHandlersLayer),
+        Layer.provide(
+          Layer.mergeAll(ToolMiddleware.layer, CommandSandbox.layer(config.sandbox === true)).pipe(
+            Layer.provideMerge(baseLayer),
+          ),
+        ),
+      );
 
   return Layer.unwrap(
     Effect.gen(function* () {
       const guard = yield* WorkspaceGuard;
-      const snapshot = yield* collectWorkspaceSnapshot(guard, workspaceConfig.contextExtraFiles);
+      const snapshot = yield* collectWorkspaceSnapshot(guard);
       const mcpLayer = McpServer.layerHttp({
-        name: "Web Agent Harness",
+        name: "Agent Harness MCP",
         version: "0.0.0",
         instructions: formatWorkspaceInstructions({
           cwd: config.cwd,
@@ -91,9 +111,8 @@ const buildConfiguredRoutesLayer = (params: {
         allowedOrigins: config.allowedOrigins,
         allowSessionTermination: true,
         allowSubscriptions: false,
-        registrations: makeWorkspaceRegistrations({ readOnly: config.readOnly, baseLayer }),
+        registrations,
       });
-
       const routesLayer = Layer.mergeAll(
         mcpLayer,
         makeHealthRouteLayer(config),
@@ -104,21 +123,6 @@ const buildConfiguredRoutesLayer = (params: {
         : routesLayer;
     }),
   ).pipe(Layer.provide(baseLayer));
-};
-
-/** @stability unstable */
-export const makeMcpRoutesLayer = (config: ServerConfig) => {
-  const loadedConfigLayer = WorkspaceConfig.layer(config.cwd, {
-    sandboxEnabled: config.sandbox,
-    allowExternalBrowser: config.allowExternalBrowser,
-  }).pipe(Layer.provide(NodeServices.layer));
-
-  return Layer.unwrap(
-    Effect.gen(function* () {
-      const workspaceConfig = yield* WorkspaceConfig;
-      return buildConfiguredRoutesLayer({ config, workspaceConfig });
-    }),
-  ).pipe(Layer.provide(loadedConfigLayer));
 };
 
 const KEEP_ALIVE_TIMEOUT_MS = 65_000;
@@ -141,5 +145,4 @@ export const makeHttpServerLayer = (config: ServerConfig) =>
         port: config.port,
       }),
     ),
-    Layer.provide(makeOtlpLayer()),
   );

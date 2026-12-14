@@ -146,88 +146,20 @@ layer(NodeServices.layer, { excludeTestServices: true })(
   },
 );
 
-const verifyReadOnlyWorkspaceInfo = Effect.fn("ServerTest.readOnlyWorkspaceInfo")(function* (
-  workspaceDir: string,
-) {
-  const app = yield* acquireTestApp(makeConfig({ cwd: workspaceDir, readOnly: true }));
-  const { sessionId } = yield* initializeSession({ handler: app.handler });
-  const snap = yield* callTool({
-    handler: app.handler,
-    id: 2,
-    name: "workspace_info",
-    args: { action: "snapshot" },
-    sessionId,
-  });
-  expect(snap.isError).toBe(false);
+const READ_ONLY_TOOL_NAMES = ["batch", "read"] as const;
 
-  const rejected = yield* postMcp({
-    handler: app.handler,
-    body: {
-      jsonrpc: "2.0",
-      id: 3,
-      method: "tools/call",
-      params: {
-        name: "workspace_info",
-        arguments: { action: "task_set", goal: "blocked", tasks: [] },
-      },
-    },
-    sessionId,
-  });
-  const isRejected =
-    rejected.json.error !== undefined ||
-    (rejected.json.result as { readonly isError?: boolean } | undefined)?.isError === true;
-  expect(isRejected).toBe(true);
-});
-
-const READ_ONLY_TOOL_NAMES = [
-  "code_intel",
-  "find",
-  "git_inspect",
-  "grep",
-  "ls",
-  "read",
-  "read_many",
-  "workspace_info",
-] as const;
-
-const CODING_TOOL_NAMES = [
-  "bash",
-  "browser_act",
-  "browser_open",
-  "browser_snapshot",
-  "code_intel",
-  "delete_file",
-  "edit",
-  "find",
-  "git_inspect",
-  "grep",
-  "ls",
-  "move_file",
-  "multi_edit",
-  "process_list",
-  "process_read",
-  "process_start",
-  "process_stop",
-  "process_write",
-  "read",
-  "read_many",
-  "verify",
-  "workspace_checkpoint",
-  "workspace_info",
-  "write",
-] as const;
+const CODING_TOOL_NAMES = ["bash", "batch", "edit", "read", "write"] as const;
 
 layer(NodeServices.layer, { excludeTestServices: true })("MCP tool listing", (it) => {
-  it.effect("lists only read-only tools and restricts workspace_info when readOnly=true", () =>
+  it.effect("lists only read-only tools when readOnly=true", () =>
     Effect.gen(function* () {
       const { workspaceDir } = yield* createServerWorkspace();
       const names = yield* listToolNames(workspaceDir, true);
       expect(names).toEqual([...READ_ONLY_TOOL_NAMES]);
-      yield* verifyReadOnlyWorkspaceInfo(workspaceDir);
     }),
   );
 
-  it.effect("lists all coding tools when readOnly=false", () =>
+  it.effect("lists all 5 coding tools when readOnly=false", () =>
     Effect.gen(function* () {
       const { workspaceDir } = yield* createServerWorkspace();
       const names = yield* listToolNames(workspaceDir, false);

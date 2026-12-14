@@ -14,7 +14,10 @@
     "typescript/ban-ts-comment": "error",
     "typescript/consistent-type-imports": "error",
     "typescript/no-explicit-any": "error",
-    "typescript/no-non-null-assertion": "error"
+    "typescript/no-non-null-assertion": "error",
+    "max-lines": ["error", { "max": 500 }],
+    "max-lines-per-function": ["error", { "max": 80 }],
+    "import/max-dependencies": ["error", { "max": 15 }]
   },
   "env": {
     "builtin": true,

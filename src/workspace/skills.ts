@@ -1,5 +1,4 @@
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { Array as Arr, Effect, FileSystem, Option, Path, Predicate, String as Str } from "effect";
+import { Array as Arr, Effect, FileSystem, Option, Path, String as Str } from "effect";
 
 import type { WorkspaceGuard } from "./confinement";
 
@@ -23,6 +22,48 @@ const resolveOptionalContained = (
     Effect.orElseSucceed(() => Option.none<string>()),
   );
 
+const stripQuotes = (value: string): string => {
+  const trimmed = Str.trim(value);
+  if (
+    trimmed.length >= 2 &&
+    ((Str.startsWith('"')(trimmed) && Str.endsWith('"')(trimmed)) ||
+      (Str.startsWith("'")(trimmed) && Str.endsWith("'")(trimmed)))
+  ) {
+    return Str.slice(1, trimmed.length - 1)(trimmed);
+  }
+  return trimmed;
+};
+
+const parseSkillFrontmatter = (
+  raw: string,
+): { readonly name?: string | undefined; readonly description?: string | undefined } => {
+  const normalized = Str.replaceAll("\r\n", "\n")(raw);
+  if (!Str.startsWith("---\n")(normalized)) {
+    return {};
+  }
+  const rest = Str.slice(4)(normalized);
+  const endIdx = Str.indexOf("\n---")(rest);
+  if (Option.isNone(endIdx)) {
+    return {};
+  }
+  let name: string | undefined;
+  let description: string | undefined;
+  for (const line of Str.split("\n")(Str.slice(0, endIdx.value)(rest))) {
+    const colon = Str.indexOf(":")(line);
+    if (Option.isNone(colon)) {
+      continue;
+    }
+    const key = Str.trim(Str.slice(0, colon.value)(line));
+    const value = stripQuotes(Str.slice(colon.value + 1)(line));
+    if (key === "name" && value.length > 0) {
+      name = value;
+    } else if (key === "description" && value.length > 0) {
+      description = value;
+    }
+  }
+  return { name, description };
+};
+
 const readSkillFileSummary = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   pathService: Path.Path,
@@ -45,18 +86,9 @@ const readSkillFileSummary = Effect.fnUntraced(function* (
     return Option.none<SkillSummary>();
   }
 
-  const { frontmatter } = parseFrontmatter<{
-    readonly name?: unknown;
-    readonly description?: unknown;
-  }>(rawOption.value);
-  const name =
-    Predicate.isString(frontmatter.name) && Str.trim(frontmatter.name).length > 0
-      ? Str.trim(frontmatter.name)
-      : pathService.basename(skillDir);
-  const description =
-    Predicate.isString(frontmatter.description) && Str.trim(frontmatter.description).length > 0
-      ? Str.trim(frontmatter.description)
-      : "Workspace skill";
+  const frontmatter = parseSkillFrontmatter(rawOption.value);
+  const name = frontmatter.name ?? pathService.basename(skillDir);
+  const description = frontmatter.description ?? "Workspace skill";
 
   return Option.some<SkillSummary>({
     name,

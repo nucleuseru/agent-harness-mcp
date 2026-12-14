@@ -1,14 +1,13 @@
 {
-  "name": "web-agent-harness",
+  "name": "agent-harness-mcp",
   "version": "0.0.0",
-  "description": "Web Agent Harness MCP server for agentic coding workflows",
+  "description": "Agent Harness MCP server for agentic coding workflows",
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outdir=dist --sourcemap",
     "test": "vitest run",
-    "eval": "tsx eval/cli.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
@@ -18,7 +17,6 @@
     "prepare": "effect-tsgo patch --typescript --oxlint"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.9.1",
     "@effect/platform-node": "^4.2.1",
     "effect": "^4.2.1"
   },
@@ -32,8 +30,5 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
-  },
-  "optionalDependencies": {
-    "playwright-core": "^1.66.0"
   }
 }

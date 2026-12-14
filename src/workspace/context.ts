@@ -28,24 +28,24 @@ const PackageJsonSchema = Schema.Struct({
 
 const PackageJsonFromString = Schema.fromJsonString(PackageJsonSchema);
 
-export interface PackageSummary {
+interface PackageSummary {
   readonly name: string | undefined;
   readonly packageManager: string;
   readonly scripts: ReadonlyArray<string>;
 }
 
-export interface GitSummary {
+interface GitSummary {
   readonly branch: string;
   readonly dirtyFiles: number;
 }
 
-export interface ContextFileSummary {
+interface ContextFileSummary {
   readonly relativePath: string;
   readonly content: string;
   readonly truncated: boolean;
 }
 
-export interface WorkspaceSnapshot {
+interface WorkspaceSnapshot {
   readonly topLevelEntries: ReadonlyArray<string>;
   readonly git: Option.Option<GitSummary>;
   readonly pkg: Option.Option<PackageSummary>;
@@ -73,7 +73,7 @@ const existsContained = (
     Effect.orElseSucceed(() => false),
   );
 
-export const detectPackageManager = Effect.fnUntraced(function* (params: {
+const detectPackageManager = Effect.fnUntraced(function* (params: {
   readonly guard: WorkspaceGuard["Service"];
   readonly declaredPackageManager: string | undefined;
 }) {
@@ -146,9 +146,8 @@ const readTopLevelEntries = Effect.fnUntraced(function* (
 const readContextFiles = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   guard: WorkspaceGuard["Service"],
-  extraFiles: ReadonlyArray<string> = [],
 ) {
-  const candidates = Arr.dedupe(["AGENTS.md", "CLAUDE.md", ...extraFiles]);
+  const candidates = ["AGENTS.md", "CLAUDE.md"] as const;
   const results: Array<ContextFileSummary> = [];
   for (const candidate of candidates) {
     const textOption = yield* readOptionalContainedText(fs, guard, candidate);
@@ -210,7 +209,6 @@ const readGitSummary = Effect.fnUntraced(function* (guard: WorkspaceGuard["Servi
 /** @stability unstable */
 export const collectWorkspaceSnapshot = Effect.fn("WorkspaceContext.collect")(function* (
   guard: WorkspaceGuard["Service"],
-  extraFiles: ReadonlyArray<string> = [],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const [topLevelEntries, git, pkg, contextFiles, skills] = yield* Effect.all(
@@ -218,7 +216,7 @@ export const collectWorkspaceSnapshot = Effect.fn("WorkspaceContext.collect")(fu
       readTopLevelEntries(fs, guard),
       readGitSummary(guard),
       readPackageSummary(fs, guard),
-      readContextFiles(fs, guard, extraFiles),
+      readContextFiles(fs, guard),
       discoverWorkspaceSkills(guard),
     ],
     { concurrency: "unbounded" },
@@ -234,31 +232,25 @@ export const formatWorkspaceInstructions = (params: {
 }): string => {
   const { cwd, readOnly, snapshot } = params;
   const modeNote = readOnly
-    ? "Running in READ-ONLY mode: read, read_many, grep, find, ls, git_inspect, code_intel, and workspace_info (snapshot) are available."
-    : "Running in READ-WRITE mode: read, read_many, grep, find, ls, git_inspect, code_intel, workspace_info, workspace_checkpoint, write, edit, multi_edit, move_file, delete_file, verify, bash, process_start, process_read, process_write, process_list, process_stop, browser_open, browser_act, and browser_snapshot are available.";
-
+    ? "Running in READ-ONLY mode: batch and read are available."
+    : "Running in READ-WRITE mode: batch, read, write, edit, and bash are available.";
   const sections: Array<string> = [
     `Local coding agent harness scoped to workspace: ${cwd}.`,
     modeNote,
-    "All file tools are confined to the workspace root. Use read_many to batch reads, multi_edit for coordinated multi-file edits, verify to run project checks in one call, and process_* tools for long-lived servers or interactive processes.",
+    "All file tools are confined to the workspace root. Use batch to run multiple tool calls in one round-trip, and bash for search, git, and project commands.",
   ];
-
   if (Option.isSome(snapshot.git)) {
     const { branch, dirtyFiles } = snapshot.git.value;
-    const cleanliness =
-      dirtyFiles === 0 ? "clean working tree" : `${dirtyFiles} uncommitted change(s)`;
-    sections.push(`Git: branch '${branch}' (${cleanliness}).`);
+    const status = dirtyFiles === 0 ? "clean working tree" : `${dirtyFiles} uncommitted change(s)`;
+    sections.push(`Git: branch '${branch}' (${status}).`);
   }
-
   if (Option.isSome(snapshot.pkg)) {
     const pkg = snapshot.pkg.value;
-    const pkgLabel = pkg.name ?? "package.json";
     const scriptList = pkg.scripts.length > 0 ? Arr.join(pkg.scripts, ", ") : "(none)";
     sections.push(
-      `Project: ${pkgLabel} | packageManager: ${pkg.packageManager} | scripts: ${scriptList}`,
+      `Project: ${pkg.name ?? "package.json"} | packageManager: ${pkg.packageManager} | scripts: ${scriptList}`,
     );
   }
-
   if (snapshot.topLevelEntries.length > 0) {
     sections.push(`Top-level entries: ${Arr.join(snapshot.topLevelEntries, ", ")}`);
   }

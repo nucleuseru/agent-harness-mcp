@@ -1,9 +1,16 @@
-import { Array as Arr, Effect, Predicate, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 
 import { formatUnknownError } from "../shared/errors";
-import type { ResolvedHarnessConfig } from "./config";
 
 const DEFAULT_DENY_READ: ReadonlyArray<string> = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh"];
+const DEFAULT_DENY_WRITE: ReadonlyArray<string> = [
+  ".git/hooks",
+  ".git/config",
+  ".env",
+  ".env.*",
+  "*.pem",
+  "*.key",
+];
 
 export class SandboxError extends Schema.TaggedError<SandboxError>()("SandboxError", {
   message: Schema.String,
@@ -50,28 +57,15 @@ const loadSandboxRuntime = (): Effect.Effect<SandboxRuntimeModule, SandboxError>
   );
 };
 
-const DEFAULT_DENY_WRITE: ReadonlyArray<string> = [
-  ".git/hooks",
-  ".git/config",
-  ".harness/config.json",
-  ".env",
-  ".env.*",
-  "*.pem",
-  "*.key",
-];
-
-const buildSandboxRuntimeConfig = (
-  rootRealPath: string,
-  config: ResolvedHarnessConfig,
-): Record<string, unknown> => ({
+const buildSandboxRuntimeConfig = (rootRealPath: string): Record<string, unknown> => ({
   network: {
-    allowedDomains: [...config.sandboxAllowedDomains],
+    allowedDomains: [],
     deniedDomains: [],
   },
   filesystem: {
-    denyRead: [...Arr.dedupe([...DEFAULT_DENY_READ, ...config.sandboxDenyRead])],
+    denyRead: [...DEFAULT_DENY_READ],
     allowWrite: [rootRealPath, "/tmp"],
-    denyWrite: [...Arr.dedupe([...DEFAULT_DENY_WRITE, ...config.protectedPaths])],
+    denyWrite: [...DEFAULT_DENY_WRITE],
   },
   allowUnsandboxedCommands: false,
   failIfUnavailable: true,
@@ -83,12 +77,11 @@ export type SandboxRuntimeLoader = () => Effect.Effect<SandboxRuntimeModule, San
 /** @stability unstable */
 export const initializeSandboxManager = Effect.fn("CommandSandbox.initialize")(function* (params: {
   readonly rootRealPath: string;
-  readonly config: ResolvedHarnessConfig;
   readonly loadRuntime?: SandboxRuntimeLoader | undefined;
 }): Effect.fn.Return<SandboxRuntimeModule["SandboxManager"], SandboxError> {
   const runtime = yield* (params.loadRuntime ?? loadSandboxRuntime)();
   const manager = runtime.SandboxManager;
-  const runtimeConfig = buildSandboxRuntimeConfig(params.rootRealPath, params.config);
+  const runtimeConfig = buildSandboxRuntimeConfig(params.rootRealPath);
 
   yield* Effect.tryPromise({
     try: () => manager.initialize(runtimeConfig),

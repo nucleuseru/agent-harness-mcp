@@ -4,7 +4,10 @@ import { Command, Flag } from "effect/cli";
 
 import { makeCliLoggerLayer } from "./mcp/logging";
 import { makeHttpServerLayer, type ServerConfig } from "./mcp/server";
+import { resolveAvailablePort } from "./tui/port";
+import { runTuiApp } from "./tui/runner";
 
+const VERSION = "0.0.0";
 const DEFAULT_ALLOWED_ORIGINS = ["https://gemini.google.com"] as const;
 
 const PortSchema = Schema.FiniteFromString.pipe(
@@ -18,7 +21,7 @@ const normalizePath = (value: string): `/${string}` =>
   Str.startsWith("/")(value) ? (value as `/${string}`) : `/${value}`;
 
 const cli = Command.make(
-  "web-agent-harness",
+  "agent-harness-mcp",
   {
     cwd: Flag.String("cwd").pipe(
       Flag.withAlias("C"),
@@ -45,9 +48,7 @@ const cli = Command.make(
     ),
     readOnly: Flag.Boolean("read-only").pipe(
       Flag.withAlias("r"),
-      Flag.withDescription(
-        "Expose only read-only tools (read, read_many, grep, find, ls, git_inspect, code_intel, workspace_info)",
-      ),
+      Flag.withDescription("Expose only read-only tools (batch, read)"),
       Flag.withDefault(false),
     ),
     allowedOrigins: Flag.String("allowed-origin").pipe(
@@ -68,12 +69,6 @@ const cli = Command.make(
       ),
       Flag.withDefault(false),
     ),
-    allowExternalBrowser: Flag.Boolean("allow-external-browser").pipe(
-      Flag.withDescription(
-        "Allow browser_* tools to access non-loopback external HTTP/HTTPS hosts",
-      ),
-      Flag.withDefault(false),
-    ),
     quiet: Flag.Boolean("quiet").pipe(
       Flag.withAlias("q"),
       Flag.withDescription("Suppress info/debug logs (errors only to stderr)"),
@@ -85,25 +80,49 @@ const cli = Command.make(
       ),
       Flag.withDefault("info"),
     ),
+    noTui: Flag.Boolean("no-tui").pipe(
+      Flag.withDescription("Disable the interactive TUI and emit structured logs to stderr"),
+      Flag.withDefault(false),
+    ),
+    noTunnel: Flag.Boolean("no-tunnel").pipe(
+      Flag.withDescription("Disable automatic cloudflared quick tunneling in TUI mode"),
+      Flag.withDefault(false),
+    ),
   },
   Effect.fn("cli.run")(function* (args) {
     const pathService = yield* Path.Path;
+    const resolvedPort = yield* resolveAvailablePort({
+      host: args.host,
+      preferredPort: args.port,
+    });
     const config: ServerConfig = {
       cwd: pathService.resolve(args.cwd),
       host: args.host,
-      port: args.port,
+      port: resolvedPort,
       path: normalizePath(args.path),
       readOnly: args.readOnly,
       allowedOrigins:
         args.allowedOrigins.length > 0 ? args.allowedOrigins : DEFAULT_ALLOWED_ORIGINS,
       requireOrigin: args.requireOrigin,
       sandbox: args.sandbox,
-      allowExternalBrowser: args.allowExternalBrowser,
     };
 
+    const useTui = !args.noTui && process.stdout.isTTY;
+    if (useTui) {
+      return yield* runTuiApp({
+        config,
+        enableTunnel: !args.noTunnel,
+      });
+    }
+
     const runServer = Effect.gen(function* () {
+      if (resolvedPort !== args.port) {
+        yield* Effect.logWarning(
+          `Port ${args.port} is already in use on ${config.host}; using port ${resolvedPort} instead`,
+        );
+      }
       yield* Effect.logInfo(
-        `Starting Web Agent Harness in ${config.readOnly ? "read-only" : "read-write"} mode`,
+        `Starting Agent Harness MCP in ${config.readOnly ? "read-only" : "read-write"} mode`,
       );
       yield* Effect.logInfo(`Workspace root: ${config.cwd}`);
       yield* Effect.logInfo(`MCP endpoint: http://${config.host}:${config.port}${config.path}`);
@@ -117,13 +136,13 @@ const cli = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Streamable HTTP MCP server providing Web Agent Harness coding workflows",
+    "Streamable HTTP MCP server providing Agent Harness MCP coding workflows",
   ),
 );
 
 cli.pipe(
   Command.run({
-    version: "0.0.0",
+    version: VERSION,
   }),
   Effect.provide(NodeServices.layer),
   NodeRuntime.runMain,

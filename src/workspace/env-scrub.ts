@@ -28,8 +28,7 @@ const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/gu,
 ];
 
-/** @stability unstable */
-export const isSensitiveEnvName = (name: string): boolean =>
+const isSensitiveEnvName = (name: string): boolean =>
   Arr.some(SENSITIVE_NAME_PATTERNS, (pattern) => pattern.test(name));
 
 const definedEntries = (env: EnvRecord): ReadonlyArray<readonly [string, string]> =>
@@ -67,8 +66,7 @@ const sensitiveEnvValues = (
   );
 
 /** Reads names from `HARNESS_ENV_ALLOWLIST` (comma separated) to opt variables back in. */
-/** @stability unstable */
-export const parseAllowlist = (raw: string | undefined): ReadonlyArray<string> =>
+const parseAllowlist = (raw: string | undefined): ReadonlyArray<string> =>
   raw === undefined
     ? []
     : Arr.filter(Arr.map(Str.split(",")(raw), Str.trim), (name) => name.length > 0);
@@ -76,24 +74,18 @@ export const parseAllowlist = (raw: string | undefined): ReadonlyArray<string> =
 const hostEnv = (): EnvRecord => process.env;
 
 /** Host environment with sensitive variables removed, for child processes. */
-/** @stability unstable */
-export const scrubbedHostEnv = (
-  extraAllowlist: ReadonlyArray<string> = [],
-): Record<string, string> => {
+export const scrubbedHostEnv = (): Record<string, string> => {
   const env = hostEnv();
   return scrubEnv({
     env,
-    allowlist: [...parseAllowlist(env[ALLOWLIST_VARIABLE]), ...extraAllowlist],
+    allowlist: parseAllowlist(env[ALLOWLIST_VARIABLE]),
   });
 };
 
 /** Secret values currently present in the host environment that children must not see. */
-/** @stability unstable */
-export const hostSecretValues = (
-  extraAllowlist: ReadonlyArray<string> = [],
-): ReadonlyArray<string> => {
+export const hostSecretValues = (): ReadonlyArray<string> => {
   const env = hostEnv();
-  return sensitiveEnvValues(env, [...parseAllowlist(env[ALLOWLIST_VARIABLE]), ...extraAllowlist]);
+  return sensitiveEnvValues(env, parseAllowlist(env[ALLOWLIST_VARIABLE]));
 };
 
 const longestFirst = Order.mapInput(Order.Number, (value: string) => -value.length);

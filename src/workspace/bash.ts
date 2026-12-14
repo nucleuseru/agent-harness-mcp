@@ -7,20 +7,15 @@ import { scrubbedHostEnv } from "./env-scrub";
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const utf8Decoder = new TextDecoder();
 
-export class BashExecutionError extends Schema.TaggedError<BashExecutionError>()(
-  "BashExecutionError",
-  {
-    message: Schema.String,
-  },
-) {}
+class BashExecutionError extends Schema.TaggedError<BashExecutionError>()("BashExecutionError", {
+  message: Schema.String,
+}) {}
 
-/** @stability unstable */
-export interface RunBashInput {
+interface RunBashInput {
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly cwd: string;
   readonly command: string;
   readonly timeoutSeconds?: number | undefined;
-  readonly envAllowlist?: ReadonlyArray<string> | undefined;
   readonly prepareCommand?:
     | ((command: string) => Effect.Effect<string, { readonly message: string }>)
     | undefined;
@@ -67,14 +62,13 @@ const runCommand = (
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
   cwd: string,
   command: string,
-  envAllowlist?: ReadonlyArray<string>,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
       const proc = ChildProcess.make(command, {
         cwd,
         shell: true,
-        env: scrubbedHostEnv(envAllowlist),
+        env: scrubbedHostEnv(),
         extendEnv: false,
       });
       const handle = yield* spawner.spawn(proc);
@@ -102,7 +96,7 @@ const formatExitFailure = (output: string, exitCode: number): string => {
 export const runWorkspaceBash = Effect.fn("WorkspaceBash.run")(function* (
   input: RunBashInput,
 ): Effect.fn.Return<string, BashExecutionError> {
-  const { spawner, cwd, command, timeoutSeconds, envAllowlist, prepareCommand } = input;
+  const { spawner, cwd, command, timeoutSeconds, prepareCommand } = input;
   if (Str.trim(command).length === 0) {
     return yield* BashExecutionError.make({ message: "command must not be empty" });
   }
@@ -114,7 +108,7 @@ export const runWorkspaceBash = Effect.fn("WorkspaceBash.run")(function* (
           Effect.mapError((error) => BashExecutionError.make({ message: error.message })),
         );
 
-  const base = runCommand(spawner, cwd, effectiveCommand, envAllowlist);
+  const base = runCommand(spawner, cwd, effectiveCommand);
   const hasTimeout =
     timeoutSeconds !== undefined && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0;
   let outcome: Option.Option<{ readonly output: string; readonly exitCode: number }>;

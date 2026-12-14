@@ -11,8 +11,7 @@ import {
 } from "effect";
 import { SecureRandom } from "effect/crypto";
 
-/** @stability unstable */
-export type CapStrategy = "head" | "head_tail";
+type CapStrategy = "head" | "head_tail";
 
 /** @stability unstable */
 export interface OutputPolicy {
@@ -37,8 +36,7 @@ interface CappedText {
 }
 
 /** Applies a byte cap to `text`; returns `undefined` when the text already fits. */
-/** @stability unstable */
-export const capText = (input: {
+const capText = (input: {
   readonly text: string;
   readonly policy: OutputPolicy;
 }): CappedText | undefined => {
@@ -92,8 +90,7 @@ const pruneSpillFiles = Effect.fnUntraced(function* (
   );
 });
 
-/** @stability unstable */
-export interface SpillInput {
+interface SpillInput {
   readonly fs: FileSystem.FileSystem;
   readonly pathService: Path.Path;
   readonly rootRealPath: string;
