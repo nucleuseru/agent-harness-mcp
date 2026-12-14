@@ -222,6 +222,11 @@ const renderFooterLeft = (state: TuiState): string => {
       `${state.stats.editedCount} ${state.stats.editedCount === 1 ? "edit" : "edits"}`,
     );
   }
+  if (state.stats.commandCount > 0) {
+    statsParts.push(
+      `${state.stats.commandCount} ${state.stats.commandCount === 1 ? "command" : "commands"}`,
+    );
+  }
   if (state.stats.errorCount > 0) {
     statsParts.push(style.red(`${state.stats.errorCount} err`));
   }

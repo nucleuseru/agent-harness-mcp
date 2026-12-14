@@ -1,5 +1,9 @@
 node_modules
 dist
+*.tgz
+.env
+.env.*
+!.env.example
 .harness/outputs/
 .harness/traces/
 graphify-out

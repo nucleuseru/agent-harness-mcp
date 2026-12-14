@@ -126,7 +126,34 @@ it("updates TuiState cleanly across tool_start, tool_end, and log_event", () => 
     totalCalls: 1,
     errorCount: 0,
     editedCount: 1,
+    commandCount: 0,
   });
+
+  state = applyHarnessEvent({
+    state,
+    event: {
+      kind: "tool_end",
+      id: "call_2",
+      tool: "bash",
+      argSummary: "pnpm test",
+      durationMs: 42,
+      isError: false,
+      outputBytes: 256,
+      preview: "43 passed",
+      mutated: true,
+      sessionPrefix: "abcd1234",
+      endedAtMs: 1_060,
+    },
+  });
+  expect(state.stats).toEqual({
+    totalCalls: 2,
+    errorCount: 0,
+    editedCount: 1,
+    commandCount: 1,
+  });
+
+  const footerFrame = stripAnsi(renderTuiFrame(state));
+  expect(footerFrame).toContain("2 tools · 1 edit · 1 command");
 });
 
 it("ignores batch tool_start and tool_end events in TuiState while preserving session updates", () => {

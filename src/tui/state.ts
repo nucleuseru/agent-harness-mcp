@@ -37,6 +37,7 @@ interface TuiStats {
   readonly totalCalls: number;
   readonly errorCount: number;
   readonly editedCount: number;
+  readonly commandCount: number;
 }
 
 export interface TuiState {
@@ -64,6 +65,7 @@ const INITIAL_STATS: TuiStats = {
   totalCalls: 0,
   errorCount: 0,
   editedCount: 0,
+  commandCount: 0,
 };
 
 export const makeInitialTuiState = (params: {
@@ -105,29 +107,35 @@ const updateSession = (
 ): Option.Option<string> =>
   sessionPrefix !== "none" && sessionPrefix.length > 0 ? Option.some(sessionPrefix) : current;
 
-const applyToolEnd = (state: TuiState, event: ToolEndEvent): TuiState => ({
-  ...state,
-  activeSession: updateSession(state.activeSession, event.sessionPrefix),
-  activeTools: Arr.filter(state.activeTools, (item) => item.id !== event.id),
-  items: appendActivity(state.items, {
-    kind: "tool",
-    id: event.id,
-    tool: event.tool,
-    argSummary: event.argSummary,
-    durationMs: event.durationMs,
-    isError: event.isError,
-    outputBytes: event.outputBytes,
-    preview: event.preview,
-    mutated: event.mutated,
-    endedAtMs: event.endedAtMs,
-  }),
-  stats: {
-    totalCalls: state.stats.totalCalls + 1,
-    errorCount: state.stats.errorCount + (event.isError ? 1 : 0),
-    editedCount: state.stats.editedCount + (event.mutated ? 1 : 0),
-  },
-  scrollOffset: state.scrollOffset === 0 ? 0 : state.scrollOffset + 2,
-});
+const isCommandTool = (tool: string): boolean => tool === "bash";
+
+const applyToolEnd = (state: TuiState, event: ToolEndEvent): TuiState => {
+  const isCommand = isCommandTool(event.tool);
+  return {
+    ...state,
+    activeSession: updateSession(state.activeSession, event.sessionPrefix),
+    activeTools: Arr.filter(state.activeTools, (item) => item.id !== event.id),
+    items: appendActivity(state.items, {
+      kind: "tool",
+      id: event.id,
+      tool: event.tool,
+      argSummary: event.argSummary,
+      durationMs: event.durationMs,
+      isError: event.isError,
+      outputBytes: event.outputBytes,
+      preview: event.preview,
+      mutated: event.mutated,
+      endedAtMs: event.endedAtMs,
+    }),
+    stats: {
+      totalCalls: state.stats.totalCalls + 1,
+      errorCount: state.stats.errorCount + (event.isError ? 1 : 0),
+      editedCount: state.stats.editedCount + (event.mutated && !isCommand ? 1 : 0),
+      commandCount: state.stats.commandCount + (isCommand ? 1 : 0),
+    },
+    scrollOffset: state.scrollOffset === 0 ? 0 : state.scrollOffset + 2,
+  };
+};
 
 /** Pure state reducer applying a live `HarnessEvent` to `TuiState`. */
 export const applyHarnessEvent = (params: {

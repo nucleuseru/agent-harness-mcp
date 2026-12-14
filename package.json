@@ -1,20 +1,46 @@
 {
   "name": "agent-harness-mcp",
   "version": "0.1.0",
-  "description": "Agent Harness MCP server for agentic coding workflows",
+  "description": "Streamable HTTP MCP server providing a workspace-confined coding harness for AI agents",
+  "keywords": [
+    "agent",
+    "ai",
+    "cli",
+    "coding-agent",
+    "effect",
+    "gemini",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "homepage": "https://github.com/nucleuseru/agent-harness-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/nucleuseru/agent-harness-mcp/issues"
+  },
+  "license": "MIT",
+  "author": "nucleuseru",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nucleuseru/agent-harness-mcp.git"
+  },
   "bin": {
     "agent-harness-mcp": "./dist/index.js"
   },
   "files": [
     "dist/index.js",
-    "dist/index.js.map"
+    "dist/index.js.map",
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outdir=dist --sourcemap && chmod +x dist/index.js",
     "prepack": "npm run build",
+    "prepublishOnly": "pnpm check && pnpm test && pnpm build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
@@ -41,5 +67,6 @@
   },
   "engines": {
     "node": ">=22.0.0"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }
