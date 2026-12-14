@@ -14,6 +14,9 @@ import {
 import { HttpRouter, HttpServerRequest } from "effect/http";
 
 import {
+  computeToolDiffStat,
+  formatFullToolArgs,
+  formatFullToolOutput,
   type HarnessEvent,
   HarnessEventBus,
   type HarnessEventBusService,
@@ -22,6 +25,9 @@ import {
 } from "./events";
 
 export {
+  computeToolDiffStat,
+  formatFullToolArgs,
+  formatFullToolOutput,
   type HarnessEvent,
   HarnessEventBus,
   type HarnessEventBusService,

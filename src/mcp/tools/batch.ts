@@ -14,7 +14,7 @@ import {
 import { Tool, Toolkit } from "effect/ai";
 
 import { formatUnknownError } from "../../shared/errors";
-import { InsideBatch, ToolMiddleware } from "../middleware/tool-middleware";
+import { CurrentBatchId, InsideBatch, ToolMiddleware } from "../middleware/tool-middleware";
 import { MultimodalResult, type MultimodalResultType, ToolExecutionError } from "./shared";
 
 const MAX_BATCH_CALLS = 12;
@@ -99,6 +99,7 @@ interface BatchDispatcher {
   readonly invoke: (
     name: string,
     args: Schema.Json,
+    batchId: string,
   ) => Effect.Effect<Option.Option<Tool.HandlerResult<Tool.Any>>, ToolExecutionError>;
 }
 
@@ -212,6 +213,7 @@ const formatBatchResponse = (params: {
 const executeOneCall = Effect.fnUntraced(function* (
   dispatcher: BatchDispatcher,
   item: IndexedCall,
+  batchId: string,
 ): Effect.fn.Return<StepOutcome> {
   const toolName = item.call.tool;
   if (toolName === "batch") {
@@ -230,7 +232,7 @@ const executeOneCall = Effect.fnUntraced(function* (
   }
   const args = (item.call.arguments ?? {}) as Schema.Json;
   const [duration, outcome] = yield* dispatcher
-    .invoke(toolName, args)
+    .invoke(toolName, args, batchId)
     .pipe(Effect.result, Effect.timed);
   const durationMs = Math.round(Duration.toMillis(duration));
   if (Result.isFailure(outcome)) {
@@ -263,6 +265,7 @@ const runWaves = Effect.fnUntraced(function* (params: {
   readonly dispatcher: BatchDispatcher;
   readonly waves: ReadonlyArray<ReadonlyArray<IndexedCall>>;
   readonly stopOnError: boolean;
+  readonly batchId: string;
 }): Effect.fn.Return<ReadonlyArray<StepOutcome>> {
   const outcomes: Array<StepOutcome> = [];
   let halted = false;
@@ -275,7 +278,7 @@ const runWaves = Effect.fnUntraced(function* (params: {
     }
     const waveResults = yield* Effect.forEach(
       wave,
-      (item) => executeOneCall(params.dispatcher, item),
+      (item) => executeOneCall(params.dispatcher, item, params.batchId),
       { concurrency: wave.length > 1 ? PARALLEL_READ_CONCURRENCY : 1 },
     );
     outcomes.push(...waveResults);
@@ -289,8 +292,9 @@ const runWaves = Effect.fnUntraced(function* (params: {
 const runBatch = Effect.fn("McpTools.batch")(function* (deps: {
   readonly dispatcher: BatchDispatcher;
   readonly params: typeof BatchParams.Type;
+  readonly batchId: string;
 }): Effect.fn.Return<MultimodalResultType, ToolExecutionError> {
-  const { dispatcher, params } = deps;
+  const { dispatcher, params, batchId } = deps;
   if (params.calls.length === 0) {
     return yield* ToolExecutionError.make({
       tool: "batch",
@@ -313,7 +317,9 @@ const runBatch = Effect.fn("McpTools.batch")(function* (deps: {
     mode === "parallel"
       ? groupParallelWaves(indexed, dispatcher.isReadOnlyTool)
       : Arr.map(indexed, (item) => [item]);
-  const [duration, outcomes] = yield* Effect.timed(runWaves({ dispatcher, waves, stopOnError }));
+  const [duration, outcomes] = yield* Effect.timed(
+    runWaves({ dispatcher, waves, stopOnError, batchId }),
+  );
   return formatBatchResponse({
     outcomes,
     totalDurationMs: Math.round(Duration.toMillis(duration)),
@@ -340,11 +346,12 @@ export const makeBatchToolkitLayer = <Tools extends Record<string, PureTool>>(
           Context.get(tool.annotations, Tool.Readonly) ? Result.succeed(name) : Result.failVoid,
         ),
       );
+      let batchCounter = 0;
       const dispatcher: BatchDispatcher = {
         availableTools: Rec.keys(target.tools),
         hasTool: (name) => name in target.tools,
         isReadOnlyTool: (name) => readOnlySet.has(name),
-        invoke: (name, args) =>
+        invoke: (name, args, batchId) =>
           target.handle(name as keyof Tools, args).pipe(
             Effect.flatMap((stream) => Stream.runLast(stream)),
             Effect.mapError((error) =>
@@ -352,12 +359,18 @@ export const makeBatchToolkitLayer = <Tools extends Record<string, PureTool>>(
             ),
             Effect.provideContext(ctx),
             Effect.provideService(InsideBatch, true),
+            Effect.provideService(CurrentBatchId, Option.some(batchId)),
           ),
       };
       return BatchToolkit.of({
-        batch: mw.blocks("batch", (params) => runBatch({ dispatcher, params }), {
-          emitEvents: false,
-        }),
+        batch: mw.blocks(
+          "batch",
+          (params) => {
+            batchCounter += 1;
+            return runBatch({ dispatcher, params, batchId: `batch_${batchCounter}` });
+          },
+          { emitEvents: false },
+        ),
       });
     }),
   );

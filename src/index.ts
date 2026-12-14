@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Effect, Layer, Path, Schema, String as Str } from "effect";
+import { Effect, Layer, Option, Path, Schema, String as Str } from "effect";
 import { Command, Flag } from "effect/cli";
 
 import { makeCliLoggerLayer } from "./mcp/logging";
@@ -8,6 +8,7 @@ import { makeHttpServerLayer, type ServerConfig } from "./mcp/server";
 import { APP_VERSION } from "./shared/version";
 import { resolveAvailablePort } from "./tui/port";
 import { runTuiApp } from "./tui/runner";
+import type { TunnelProvider } from "./tui/tunnel";
 
 const DEFAULT_ALLOWED_ORIGINS = ["https://gemini.google.com"] as const;
 
@@ -31,9 +32,9 @@ const cli = Command.make(
     ),
     port: Flag.String("port").pipe(
       Flag.withAlias("p"),
-      Flag.withDescription("HTTP port to listen on"),
+      Flag.withDescription("HTTP port to listen on (defaults to a random available port)"),
       Flag.withSchema(PortSchema),
-      Flag.withDefault(3000),
+      Flag.optional,
     ),
     host: Flag.String("host").pipe(
       Flag.withAlias("H"),
@@ -85,16 +86,23 @@ const cli = Command.make(
       Flag.withDescription("Disable the interactive TUI and emit structured logs to stderr"),
       Flag.withDefault(false),
     ),
+    tunnel: Flag.Literals("tunnel", ["cloudflared", "ngrok", "none"]).pipe(
+      Flag.withDescription("Quick tunnel provider in TUI mode"),
+      Flag.withDefault("cloudflared"),
+    ),
     noTunnel: Flag.Boolean("no-tunnel").pipe(
-      Flag.withDescription("Disable automatic cloudflared quick tunneling in TUI mode"),
+      Flag.withDescription(
+        "Disable automatic quick tunneling in TUI mode (alias for --tunnel none)",
+      ),
       Flag.withDefault(false),
     ),
   },
   Effect.fn("cli.run")(function* (args) {
     const pathService = yield* Path.Path;
+    const requestedPort = Option.getOrUndefined(args.port);
     const resolvedPort = yield* resolveAvailablePort({
       host: args.host,
-      preferredPort: args.port,
+      preferredPort: requestedPort,
     });
     const config: ServerConfig = {
       cwd: pathService.resolve(args.cwd),
@@ -110,16 +118,17 @@ const cli = Command.make(
 
     const useTui = !args.noTui && process.stdout.isTTY;
     if (useTui) {
+      const tunnelProvider: TunnelProvider = args.noTunnel ? "none" : args.tunnel;
       return yield* runTuiApp({
         config,
-        enableTunnel: !args.noTunnel,
+        tunnelProvider,
       });
     }
 
     const runServer = Effect.gen(function* () {
-      if (resolvedPort !== args.port) {
+      if (requestedPort !== undefined && resolvedPort !== requestedPort) {
         yield* Effect.logWarning(
-          `Port ${args.port} is already in use on ${config.host}; using port ${resolvedPort} instead`,
+          `Port ${requestedPort} is already in use on ${config.host}; using port ${resolvedPort} instead`,
         );
       }
       yield* Effect.logInfo(

@@ -51,6 +51,9 @@ agent-harness-mcp --read-only
 # Headless mode (no TUI, structured logs to stderr)
 agent-harness-mcp --no-tui --port 3000
 
+# Use ngrok instead of cloudflared for the TUI quick tunnel
+agent-harness-mcp --tunnel ngrok
+
 # Hardened tunnel mode with high-entropy path and strict Origin checks
 agent-harness-mcp --path "/mcp-$(openssl rand -hex 16)" --require-origin
 
@@ -72,7 +75,7 @@ agent-harness-mcp --sandbox
 | Flag                        | Alias | Default                     | Description                                                                                  |
 | --------------------------- | ----- | --------------------------- | -------------------------------------------------------------------------------------------- |
 | `--cwd <path>`              | `-C`  | `.`                         | Workspace root directory to confine tools to                                                 |
-| `--port <number>`           | `-p`  | `3000`                      | Preferred HTTP port to listen on (falls back automatically if in use)                        |
+| `--port <number>`           | `-p`  | random available port       | HTTP port to listen on (defaults to a random available port; falls back if in use)           |
 | `--host <ip>`               | `-H`  | `127.0.0.1`                 | Host interface to bind to                                                                    |
 | `--path <path>`             |       | `/`                         | Streamable HTTP MCP endpoint path (must start with `/`)                                      |
 | `--read-only`               | `-r`  | `false`                     | Expose only read-only tools (`read`, `batch`)                                                |
@@ -82,7 +85,8 @@ agent-harness-mcp --sandbox
 | `--quiet`                   | `-q`  | `false`                     | Suppress info/debug logs (errors only to stderr)                                             |
 | `--log-level <level>`       |       | `info`                      | Minimum stderr log level (`all`, `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `none`) |
 | `--no-tui`                  |       | `false`                     | Disable the interactive TUI and emit structured logs to stderr                               |
-| `--no-tunnel`               |       | `false`                     | Disable automatic `cloudflared` quick tunneling in TUI mode                                  |
+| `--tunnel <provider>`       |       | `cloudflared`               | Quick tunnel provider in TUI mode (`cloudflared`, `ngrok`, or `none`)                        |
+| `--no-tunnel`               |       | `false`                     | Disable automatic quick tunneling in TUI mode (alias for `--tunnel none`)                    |
 | `--version`                 | `-v`  |                             | Show version information                                                                     |
 | `--help`                    | `-h`  |                             | Show help information                                                                        |
 

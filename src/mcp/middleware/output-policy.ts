@@ -1,4 +1,4 @@
-import { Array as Arr, Context, Effect, type FileSystem, type Path, Result } from "effect";
+import { Array as Arr, Context, Effect, type FileSystem, Option, type Path, Result } from "effect";
 
 import { stripAnsi } from "../../shared/ansi";
 import { hostSecretValues, redactSecrets } from "../../workspace/env-scrub";
@@ -18,6 +18,19 @@ export const InsideBatch = Context.Reference<boolean>(
   "agent-harness-mcp/mcp/middleware/output-policy/InsideBatch",
   { defaultValue: () => false },
 );
+
+/** Optional identifier of the enclosing `batch` invocation, used for TUI grouping. */
+export const CurrentBatchId = Context.Reference<Option.Option<string>>(
+  "agent-harness-mcp/mcp/middleware/output-policy/CurrentBatchId",
+  { defaultValue: () => Option.none() },
+);
+
+/** Optional live progress callback provided by `ToolMiddleware` for streaming tool output lines. */
+export const ToolProgressReporter = Context.Reference<
+  Option.Option<(line: string) => Effect.Effect<void>>
+>("agent-harness-mcp/mcp/middleware/output-policy/ToolProgressReporter", {
+  defaultValue: () => Option.none(),
+});
 
 /** Per-tool inline output caps; tools not listed are only sanitized. */
 /** @stability unstable */

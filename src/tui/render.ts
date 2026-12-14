@@ -1,5 +1,6 @@
 import { Array as Arr, Number as Num, Option, String as Str } from "effect";
 
+import type { ToolDiffStat } from "../mcp/events";
 import {
   osc8Link,
   padRightVisible,
@@ -8,6 +9,7 @@ import {
   truncatePlain,
   visibleLength,
 } from "./ansi";
+import { getInspectorMaxScrollOffset, renderInspectorBody } from "./inspector";
 import {
   type ActiveToolCall,
   type ActivityItem,
@@ -50,10 +52,16 @@ const renderHeaderTop = (state: TuiState, width: number): string => {
 
 const renderWorkspaceRow = (state: TuiState, innerWidth: number): string => {
   const label = style.muted("Workspace ");
-  const gitPart = Option.isSome(state.gitBranch) ? ` (${state.gitBranch.value})` : "";
-  const avail = Math.max(8, innerWidth - 10 - gitPart.length);
+  const hasGit = Option.isSome(state.gitBranch);
+  const dirtyPlain = hasGit && state.gitDirtyFiles > 0 ? ` *${state.gitDirtyFiles}` : "";
+  const gitPlain = hasGit ? ` (${state.gitBranch.value}${dirtyPlain})` : "";
+  const avail = Math.max(8, innerWidth - 10 - gitPlain.length);
   const cwdText = truncatePlain({ text: state.displayCwd, maxWidth: avail });
-  const styledGit = gitPart.length === 0 ? "" : style.subtle(gitPart);
+  const styledGit = hasGit
+    ? dirtyPlain.length > 0
+      ? `${style.subtle(` (${state.gitBranch.value}`)}${style.amber(dirtyPlain)}${style.subtle(")")}`
+      : style.subtle(gitPlain)
+    : "";
   return boxLine(`${label}${style.text(cwdText)}${styledGit}`, innerWidth);
 };
 
@@ -62,7 +70,8 @@ const renderTunnelRow = (state: TuiState, innerWidth: number): string => {
   const avail = Math.max(10, innerWidth - 10);
   switch (state.tunnel.status) {
     case "starting": {
-      const text = truncatePlain({ text: "Starting cloudflared tunnel…", maxWidth: avail - 2 });
+      const provider = state.tunnel.provider ?? "cloudflared";
+      const text = truncatePlain({ text: `Starting ${provider} tunnel…`, maxWidth: avail - 2 });
       return boxLine(
         `${label}${style.amber(spinnerChar(state.spinnerIndex))} ${style.amber(text)}`,
         innerWidth,
@@ -103,35 +112,87 @@ const renderHeader = (state: TuiState, width: number): ReadonlyArray<string> => 
   ];
 };
 
-const renderCompletedTool = (
-  item: Extract<ActivityItem, { readonly kind: "tool" }>,
-  width: number,
-): ReadonlyArray<string> => {
+const formatDiffMeta = (diffStat: ToolDiffStat | undefined): string => {
+  if (diffStat === undefined || (diffStat.added === 0 && diffStat.removed === 0)) {
+    return "";
+  }
+  const parts: Array<string> = [];
+  if (diffStat.added > 0) {
+    parts.push(style.green(`+${diffStat.added}`));
+  }
+  if (diffStat.removed > 0) {
+    parts.push(style.red(`-${diffStat.removed}`));
+  }
+  return `${Arr.join(parts, " ")} ${style.subtle("·")} `;
+};
+
+const fitRowWithRight = (params: {
+  readonly left: string;
+  readonly rightCandidates: ReadonlyArray<string>;
+  readonly width: number;
+}): string => {
+  const { left, rightCandidates, width } = params;
+  const leftLen = visibleLength(left);
+  for (const right of rightCandidates) {
+    const rightLen = visibleLength(right);
+    const paddedGap = width - leftLen - rightLen - 2;
+    if (paddedGap >= 2) {
+      return `${left}${Str.repeat(paddedGap)(" ")}${right}`;
+    }
+    const tightGap = width - leftLen - rightLen;
+    if (tightGap >= 1) {
+      return `${left}${Str.repeat(tightGap)(" ")}${right}`;
+    }
+  }
+  return left;
+};
+
+const renderCompletedTool = (params: {
+  readonly item: Extract<ActivityItem, { readonly kind: "tool" }>;
+  readonly width: number;
+  readonly isSelected: boolean;
+  readonly inBatchGroup: boolean;
+}): ReadonlyArray<string> => {
+  const { item, width, isSelected, inBatchGroup } = params;
+  const prefix = isSelected
+    ? `${style.accentBold("▸")} `
+    : inBatchGroup
+      ? `${style.border("│")} `
+      : "  ";
+  const subPrefix = inBatchGroup ? `${style.border("│")}   ` : "    ";
   const dot = item.isError ? style.red("✗") : style.green("●");
   const title = formatToolTitle(item.tool);
-  const meta = `${formatDurationMs(item.durationMs)} · ${formatBytes(item.outputBytes)}`;
-  const argBudget = Math.max(8, width - title.length - meta.length - 12);
+  const diffStyled = formatDiffMeta(item.diffStat);
+  const metaPlain = `${formatDurationMs(item.durationMs)} · ${formatBytes(item.outputBytes)}`;
+  const rightFull = `${diffStyled}${style.subtle(metaPlain)}`;
+  const rightLen = visibleLength(rightFull);
+  const rawArgBudget = width - title.length - rightLen - 12;
   const argPart =
-    item.argSummary.length > 0
-      ? `(${truncatePlain({ text: item.argSummary, maxWidth: argBudget })})`
+    item.argSummary.length > 0 && rawArgBudget >= 4
+      ? `(${truncatePlain({ text: item.argSummary, maxWidth: rawArgBudget })})`
       : "";
-  const left = `  ${dot} ${style.bold(title)}${style.muted(argPart)}`;
-  const gap = Math.max(2, width - visibleLength(left) - meta.length - 2);
-  const topLine = `${left}${Str.repeat(gap)(" ")}${style.subtle(meta)}`;
+  const left = `${prefix}${dot} ${style.bold(title)}${style.muted(argPart)}`;
+  const topLine = fitRowWithRight({
+    left,
+    rightCandidates: [rightFull, style.subtle(metaPlain)],
+    width,
+  });
   const previewBudget = Math.max(10, width - 8);
   const previewText = truncatePlain({ text: item.preview, maxWidth: previewBudget });
   const styledPreview = item.isError ? style.red(previewText) : style.muted(previewText);
-  return [topLine, `    ${style.subtle("⎿")} ${styledPreview}`, ""];
+  return [topLine, `${subPrefix}${style.subtle("⎿")} ${styledPreview}`, ""];
 };
 
 const renderLogItem = (
   item: Extract<ActivityItem, { readonly kind: "log" }>,
   width: number,
+  isSelected: boolean,
 ): ReadonlyArray<string> => {
+  const prefix = isSelected ? `${style.accentBold("▸")} ` : "  ";
   const badge =
     item.level === "Error" || item.level === "Fatal" ? style.red("!") : style.amber("!");
   const msg = truncatePlain({ text: item.message, maxWidth: Math.max(10, width - 8) });
-  return [`  ${badge} ${style.amber(msg)}`, ""];
+  return [`${prefix}${badge} ${style.amber(msg)}`, ""];
 };
 
 const renderActiveTool = (
@@ -140,16 +201,23 @@ const renderActiveTool = (
   nowMs: number,
   width: number,
 ): ReadonlyArray<string> => {
+  const inBatch = active.batchId !== undefined;
+  const prefix = inBatch ? `${style.border("│")} ` : "  ";
+  const subPrefix = inBatch ? `${style.border("│")}   ` : "    ";
   const elapsed = formatDurationMs(Math.max(0, nowMs - active.startedAtMs));
   const title = formatToolTitle(active.tool);
-  const argBudget = Math.max(8, width - title.length - elapsed.length - 12);
+  const rawArgBudget = width - title.length - elapsed.length - 12;
   const argPart =
-    active.argSummary.length > 0
-      ? `(${truncatePlain({ text: active.argSummary, maxWidth: argBudget })})`
+    active.argSummary.length > 0 && rawArgBudget >= 4
+      ? `(${truncatePlain({ text: active.argSummary, maxWidth: rawArgBudget })})`
       : "";
-  const left = `  ${style.amber(spinnerChar(spinnerIdx))} ${style.accentBold(title)}${style.muted(argPart)}`;
-  const gap = Math.max(2, width - visibleLength(left) - elapsed.length - 2);
-  return [`${left}${Str.repeat(gap)(" ")}${style.amber(elapsed)}`, ""];
+  const left = `${prefix}${style.amber(spinnerChar(spinnerIdx))} ${style.accentBold(title)}${style.muted(argPart)}`;
+  const topLine = fitRowWithRight({ left, rightCandidates: [style.amber(elapsed)], width });
+  if (active.latestLine !== undefined && active.latestLine.length > 0) {
+    const lineText = truncatePlain({ text: active.latestLine, maxWidth: Math.max(10, width - 8) });
+    return [topLine, `${subPrefix}${style.subtle("⎿")} ${style.subtle(lineText)}`, ""];
+  }
+  return [topLine, ""];
 };
 
 const renderEmptyFeed = (
@@ -162,7 +230,7 @@ const renderEmptyFeed = (
     state.tunnel.status === "ready"
       ? "Paste the Tunnel URL into your MCP client to connect."
       : state.tunnel.status === "starting"
-        ? "Waiting for cloudflared tunnel URL…"
+        ? `Waiting for ${state.tunnel.provider ?? "cloudflared"} tunnel URL…`
         : "Connect your MCP client to the Local endpoint above.";
   const sub = "Tool calls, file edits, and bash commands will stream here live.";
   const lines: Array<string> = [
@@ -179,9 +247,21 @@ const renderEmptyFeed = (
 };
 
 const buildActivityLines = (state: TuiState, width: number): ReadonlyArray<string> => {
-  const completed = Arr.flatMap(state.items, (item) =>
-    item.kind === "tool" ? renderCompletedTool(item, width) : renderLogItem(item, width),
-  );
+  const selectedIdx = Option.getOrUndefined(state.selectedIndex);
+  const completed = Arr.flatMap(state.items, (item, index) => {
+    const isSelected = selectedIdx === index;
+    if (item.kind === "log") {
+      return renderLogItem(item, width, isSelected);
+    }
+    const prev = state.items[index - 1];
+    const next = state.items[index + 1];
+    const inBatchGroup =
+      item.batchId !== undefined &&
+      ((prev?.kind === "tool" && prev.batchId === item.batchId) ||
+        (next?.kind === "tool" && next.batchId === item.batchId) ||
+        Arr.some(state.activeTools, (active) => active.batchId === item.batchId));
+    return renderCompletedTool({ item, width, isSelected, inBatchGroup });
+  });
   const running = Arr.flatMap(state.activeTools, (active) =>
     renderActiveTool(active, state.spinnerIndex, state.nowMs, width),
   );
@@ -189,6 +269,9 @@ const buildActivityLines = (state: TuiState, width: number): ReadonlyArray<strin
 };
 
 const renderBody = (state: TuiState, width: number, bodyHeight: number): ReadonlyArray<string> => {
+  if (state.inspecting && Option.isSome(state.selectedIndex)) {
+    return renderInspectorBody({ state, width, bodyHeight });
+  }
   if (state.items.length === 0 && state.activeTools.length === 0) {
     return renderEmptyFeed(state, width, bodyHeight);
   }
@@ -205,9 +288,13 @@ const renderBody = (state: TuiState, width: number, bodyHeight: number): Readonl
   return padded;
 };
 
-const renderFooterLeft = (state: TuiState): string => {
+const renderFooterLeft = (state: TuiState, maxWidth: number): string => {
   if (Option.isSome(state.toast) && state.nowMs < state.toast.value.expiresAtMs) {
-    return `${style.green("✓")} ${style.green(state.toast.value.text)}`;
+    const toastText = truncatePlain({
+      text: state.toast.value.text,
+      maxWidth: Math.max(4, maxWidth - 2),
+    });
+    return `${style.green("✓")} ${style.green(toastText)}`;
   }
   const firstActive = state.activeTools[0];
   const statusPart =
@@ -233,19 +320,55 @@ const renderFooterLeft = (state: TuiState): string => {
   if (Option.isSome(state.activeSession)) {
     statsParts.push(`session ${state.activeSession.value}`);
   }
-  return `${statusPart} ${style.subtle("·")} ${style.muted(Arr.join(statsParts, " · "))}`;
+  while (statsParts.length > 0) {
+    const candidate = `${statusPart} ${style.subtle("·")} ${style.muted(Arr.join(statsParts, " · "))}`;
+    if (visibleLength(candidate) <= maxWidth) {
+      return candidate;
+    }
+    statsParts.pop();
+  }
+  return statusPart;
 };
 
 const renderFooter = (state: TuiState, width: number): ReadonlyArray<string> => {
   const rule = style.border(Str.repeat(width)("─"));
-  const left = renderFooterLeft(state);
-  const hintsPlain = "↑/↓ scroll · c copy · l clear · q quit";
+  const left = renderFooterLeft(state, Math.max(10, width - 1));
+  const hintsFull = state.inspecting
+    ? "↑/↓ scroll · ←/→ item · esc close · q quit"
+    : "↑/↓ scroll · enter inspect · c copy · l clear · q quit";
+  const hintsCompact = state.inspecting
+    ? "esc close · q quit"
+    : "↑/↓ scroll · c copy · l clear · q quit";
   const leftLen = visibleLength(left);
-  const showHints = leftLen + hintsPlain.length + 4 <= width;
-  const bar = showHints
-    ? `${left}${Str.repeat(Math.max(2, width - leftLen - hintsPlain.length - 2))(" ")}${style.subtle(hintsPlain)}`
-    : left;
+  const chosenHints =
+    leftLen + hintsFull.length + 4 <= width
+      ? hintsFull
+      : leftLen + hintsCompact.length + 4 <= width
+        ? hintsCompact
+        : undefined;
+  const bar =
+    chosenHints === undefined
+      ? left
+      : `${left}${Str.repeat(Math.max(2, width - leftLen - chosenHints.length - 2))(" ")}${style.subtle(chosenHints)}`;
   return [rule, ` ${bar}`];
+};
+
+const HEADER_HEIGHT = 5;
+const FOOTER_HEIGHT = 2;
+
+/** Computes the maximum scroll offset for the active TUI view (inspector or activity feed). */
+export const getMaxScrollOffset = (state: TuiState): number => {
+  const width = Math.max(MIN_COLS, state.cols);
+  const height = Math.max(MIN_ROWS, state.rows);
+  const bodyHeight = Math.max(3, height - HEADER_HEIGHT - FOOTER_HEIGHT - 1);
+  if (state.inspecting && Option.isSome(state.selectedIndex)) {
+    return getInspectorMaxScrollOffset({ state, width, bodyHeight });
+  }
+  if (state.items.length === 0 && state.activeTools.length === 0) {
+    return 0;
+  }
+  const allLines = buildActivityLines(state, width);
+  return Math.max(0, allLines.length - bodyHeight);
 };
 
 /** Renders a complete TUI frame for the given state. */

@@ -2,7 +2,10 @@ import { Clock, Context, Duration, Effect, FileSystem, Layer, Option, Path, Resu
 
 import { WorkspaceGuard } from "../../workspace/confinement";
 import {
+  computeToolDiffStat,
   currentSessionPrefix,
+  formatFullToolArgs,
+  formatFullToolOutput,
   type HarnessEvent,
   HarnessEventBus,
   type HarnessEventBusService,
@@ -14,6 +17,7 @@ import {
   blocksShape,
   byteLength,
   type CleanText,
+  CurrentBatchId,
   InsideBatch,
   makeApplyPolicy,
   makeCleanText,
@@ -21,9 +25,10 @@ import {
   type OutputShape,
   textShape,
   TOOL_OUTPUT_POLICIES,
+  ToolProgressReporter,
 } from "./output-policy";
 
-export { InsideBatch, TOOL_OUTPUT_POLICIES };
+export { CurrentBatchId, InsideBatch, TOOL_OUTPUT_POLICIES, ToolProgressReporter };
 
 type Handler<P, A, R> = (params: P) => Effect.Effect<A, ToolExecutionError, R>;
 
@@ -50,6 +55,58 @@ const emitEvent = (
   event: HarnessEvent,
 ): Effect.Effect<void> => (Option.isSome(eventBus) ? eventBus.value.publish(event) : Effect.void);
 
+const makeProgressReporter = (
+  eventBus: Option.Option<HarnessEventBusService>,
+  cleanText: CleanText,
+  callId: string,
+  shouldEmit: boolean,
+): Option.Option<(line: string) => Effect.Effect<void>> =>
+  shouldEmit && Option.isSome(eventBus)
+    ? Option.some((line) =>
+        eventBus.value
+          .publish({ kind: "tool_progress", id: callId, line: cleanText(line) })
+          .pipe(Effect.asVoid),
+      )
+    : Option.none();
+
+const emitToolEnd = (params: {
+  readonly eventBus: Option.Option<HarnessEventBusService>;
+  readonly id: string;
+  readonly tool: string;
+  readonly argSummary: string;
+  readonly sessionPrefix: string;
+  readonly durationMs: number;
+  readonly endedAtMs: number;
+  readonly outputBytes: number;
+  readonly isError: boolean;
+  readonly mutated: boolean;
+  readonly text: string;
+  readonly batchId: string | undefined;
+  readonly fullArgs: string | undefined;
+  readonly diffStat?: ReturnType<typeof computeToolDiffStat>;
+}): Effect.Effect<void> =>
+  emitEvent(params.eventBus, {
+    kind: "tool_end",
+    id: params.id,
+    tool: params.tool,
+    argSummary: params.argSummary,
+    sessionPrefix: params.sessionPrefix,
+    durationMs: params.durationMs,
+    endedAtMs: params.endedAtMs,
+    outputBytes: params.outputBytes,
+    isError: params.isError,
+    mutated: params.mutated,
+    preview: summarizeToolOutput({
+      output: params.text,
+      isError: params.isError,
+      tool: params.tool,
+    }),
+    batchId: params.batchId,
+    fullArgs: params.fullArgs,
+    fullOutput: formatFullToolOutput(params.text),
+    diffStat: params.diffStat,
+  });
+
 const makeWrap =
   (deps: {
     readonly cleanText: CleanText;
@@ -60,7 +117,9 @@ const makeWrap =
   <P, R>(handler: Handler<P, A, R>): Handler<P, A, R> =>
     Effect.fn(`ToolMiddleware.${tool}`)(function* (params: P) {
       const insideBatch = yield* InsideBatch;
-      const shouldEmit = options?.emitEvents !== false;
+      const batchIdOpt = yield* CurrentBatchId;
+      const batchId = Option.getOrUndefined(batchIdOpt);
+      const shouldEmit = options?.emitEvents !== false && Option.isSome(deps.eventBus);
       const sessionPrefix = yield* currentSessionPrefix;
       const callId = deps.nextCallId();
       const argSummary = summarizeToolArgs(params);
@@ -73,29 +132,40 @@ const makeWrap =
           argSummary,
           sessionPrefix,
           startedAtMs,
+          batchId,
         });
       }
 
-      const [duration, outcome] = yield* handler(params).pipe(Effect.result, Effect.timed);
+      const reporter = makeProgressReporter(deps.eventBus, deps.cleanText, callId, shouldEmit);
+      const [duration, outcome] = yield* handler(params).pipe(
+        Effect.provideService(ToolProgressReporter, reporter),
+        Effect.result,
+        Effect.timed,
+      );
       const durationMs = Math.round(Duration.toMillis(duration));
       const endedAtMs = yield* Clock.currentTimeMillis;
+      const baseEnd = {
+        eventBus: deps.eventBus,
+        id: callId,
+        tool,
+        argSummary,
+        sessionPrefix,
+        durationMs,
+        endedAtMs,
+        batchId,
+        fullArgs: shouldEmit ? deps.cleanText(formatFullToolArgs(params)) : undefined,
+      };
       if (Result.isFailure(outcome)) {
         const cleanMessage = insideBatch
           ? outcome.failure.message
           : deps.cleanText(outcome.failure.message);
         if (shouldEmit) {
-          yield* emitEvent(deps.eventBus, {
-            kind: "tool_end",
-            id: callId,
-            tool,
-            argSummary,
-            sessionPrefix,
-            durationMs,
-            endedAtMs,
+          yield* emitToolEnd({
+            ...baseEnd,
             outputBytes: byteLength(cleanMessage),
             isError: true,
             mutated: false,
-            preview: summarizeToolOutput({ output: cleanMessage, isError: true }),
+            text: insideBatch ? deps.cleanText(cleanMessage) : cleanMessage,
           });
         }
         return yield* ToolExecutionError.make({ tool, message: cleanMessage });
@@ -106,18 +176,13 @@ const makeWrap =
         insideBatch,
       );
       if (shouldEmit) {
-        yield* emitEvent(deps.eventBus, {
-          kind: "tool_end",
-          id: callId,
-          tool,
-          argSummary,
-          sessionPrefix,
-          durationMs,
-          endedAtMs,
+        yield* emitToolEnd({
+          ...baseEnd,
           outputBytes,
           isError: false,
           mutated: options?.mutated === true,
-          preview: summarizeToolOutput({ output: plainText, isError: false }),
+          text: insideBatch ? deps.cleanText(plainText) : plainText,
+          diffStat: computeToolDiffStat({ tool, args: params }),
         });
       }
       return output;

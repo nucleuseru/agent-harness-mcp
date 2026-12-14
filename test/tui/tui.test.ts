@@ -17,7 +17,7 @@ import {
   formatDurationMs,
   makeInitialTuiState,
 } from "../../src/tui/state";
-import { buildTunnelMcpUrl, extractTryCloudflareUrl } from "../../src/tui/tunnel";
+import { buildTunnelMcpUrl, extractNgrokUrl, extractTryCloudflareUrl } from "../../src/tui/tunnel";
 import {
   acquireTestApp,
   callTool,
@@ -60,6 +60,26 @@ it("extracts trycloudflare.com URLs from cloudflared output lines", () => {
       mcpPath: "/mcp-abc123",
     }),
   ).toBe("https://bright-otter-42.trycloudflare.com/mcp-abc123");
+});
+
+it("extracts ngrok URLs from logfmt output lines and renders ngrok starting state", () => {
+  const freeLine =
+    't=2026-12-14T17:55:00+0100 lvl=info msg="started tunnel" obj=tunnels name=command_line addr=http://127.0.0.1:43210 url=https://a1b2-34-56-78.ngrok-free.app';
+  expect(extractNgrokUrl(freeLine)).toEqual(Option.some("https://a1b2-34-56-78.ngrok-free.app"));
+
+  const customDomainLine =
+    't=2026-12-14T17:55:00+0100 lvl=info msg="started tunnel" obj=tunnels name=command_line addr=http://127.0.0.1:43210 url=https://mcp.example.com';
+  expect(extractNgrokUrl(customDomainLine)).toEqual(Option.some("https://mcp.example.com"));
+
+  expect(extractNgrokUrl('t=2026-12-14 lvl=info msg="client session established"')).toEqual(
+    Option.none(),
+  );
+
+  const startingFrame = stripAnsi(
+    renderTuiFrame(makeSampleState({ tunnel: { status: "starting", provider: "ngrok" } })),
+  );
+  expect(startingFrame).toContain("Starting ngrok tunnel…");
+  expect(startingFrame).toContain("Waiting for ngrok tunnel URL…");
 });
 
 it("summarizes tool arguments and outputs cleanly", () => {

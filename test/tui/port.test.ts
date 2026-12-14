@@ -33,6 +33,14 @@ const acquireOccupiedServer = (params: { readonly host: string; readonly port: n
       }),
   );
 
+it.effect("assigns a random available port when preferredPort is omitted", () =>
+  Effect.gen(function* () {
+    const resolved = yield* resolveAvailablePort({ host: "127.0.0.1" });
+    expect(resolved).toBeGreaterThan(0);
+    expect(resolved).toBeLessThanOrEqual(65_535);
+  }),
+);
+
 it.effect("returns the preferred port when it is available", () =>
   Effect.gen(function* () {
     const freePort = yield* resolveAvailablePort({ host: "127.0.0.1", preferredPort: 0 });

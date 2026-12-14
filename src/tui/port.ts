@@ -62,25 +62,26 @@ const probePort = (params: {
   });
 
 /**
- * Resolves an available TCP port on `host`, starting from `preferredPort`.
+ * Resolves an available TCP port on `host`.
+ * When `preferredPort` is omitted or `0`, binds an OS-assigned random available port.
  * When `preferredPort` is already in use (`EADDRINUSE`), probes consecutive ports
  * and falls back to an OS-assigned ephemeral port (`0`).
  */
 export const resolveAvailablePort = Effect.fn("TuiPort.resolveAvailablePort")(function* (params: {
   readonly host: string;
-  readonly preferredPort: number;
+  readonly preferredPort?: number | undefined;
   readonly maxSequentialProbes?: number | undefined;
 }) {
-  const probes = params.maxSequentialProbes ?? MAX_SEQUENTIAL_PROBES;
-  const maxCandidate = Math.min(MAX_PORT, params.preferredPort + probes);
+  const preferredPort = params.preferredPort ?? 0;
+  if (preferredPort > 0) {
+    const probes = params.maxSequentialProbes ?? MAX_SEQUENTIAL_PROBES;
+    const maxCandidate = Math.min(MAX_PORT, preferredPort + probes);
 
-  for (let candidate = params.preferredPort; candidate <= maxCandidate; candidate += 1) {
-    const bound = yield* probePort({ host: params.host, port: candidate });
-    if (Option.isSome(bound)) {
-      return bound.value;
-    }
-    if (params.preferredPort === 0) {
-      break;
+    for (let candidate = preferredPort; candidate <= maxCandidate; candidate += 1) {
+      const bound = yield* probePort({ host: params.host, port: candidate });
+      if (Option.isSome(bound)) {
+        return bound.value;
+      }
     }
   }
 
@@ -91,7 +92,7 @@ export const resolveAvailablePort = Effect.fn("TuiPort.resolveAvailablePort")(fu
 
   return yield* PortResolutionError.make({
     host: params.host,
-    port: params.preferredPort,
+    port: preferredPort,
     message: `Unable to find an available port on ${params.host}`,
   });
 });

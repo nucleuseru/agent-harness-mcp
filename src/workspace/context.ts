@@ -34,7 +34,7 @@ interface PackageSummary {
   readonly scripts: ReadonlyArray<string>;
 }
 
-interface GitSummary {
+export interface GitSummary {
   readonly branch: string;
   readonly dirtyFiles: number;
 }
@@ -181,7 +181,8 @@ const runGitQuery = (
     Effect.orElseSucceed(() => Option.none<string>()),
   );
 
-const readGitSummary = Effect.fnUntraced(function* (guard: WorkspaceGuard["Service"]) {
+/** @stability unstable */
+export const readGitSummary = Effect.fnUntraced(function* (guard: WorkspaceGuard["Service"]) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const branchOption = yield* runGitQuery(spawner, guard.rootRealPath, [
     "rev-parse",

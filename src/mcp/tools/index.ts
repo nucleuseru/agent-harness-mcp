@@ -5,7 +5,11 @@ import { ChildProcessSpawner } from "effect/process";
 import { runWorkspaceBash } from "../../workspace/bash";
 import { WorkspaceGuard } from "../../workspace/confinement";
 import { CommandSandbox, type CommandSandboxService } from "../../workspace/sandbox";
-import { TOOL_OUTPUT_POLICIES, ToolMiddleware } from "../middleware/tool-middleware";
+import {
+  TOOL_OUTPUT_POLICIES,
+  ToolMiddleware,
+  ToolProgressReporter,
+} from "../middleware/tool-middleware";
 import { BatchToolkit, makeBatchToolkitLayer } from "./batch";
 import { ReadFsToolkit, ReadFsToolkitLayer, WriteFsToolkit, WriteFsToolkitLayer } from "./fs";
 import { mapToolError, ToolExecutionError } from "./shared";
@@ -47,12 +51,15 @@ const ExecToolkitLayer = ExecToolkit.toLayer(
       bash: mw.text(
         "bash",
         Effect.fn("McpTools.bash")(function* (input: typeof BashParams.Type) {
+          const reporterOpt = yield* ToolProgressReporter;
+          const onOutputLine = Option.getOrUndefined(reporterOpt);
           return yield* runWorkspaceBash({
             spawner,
             cwd: guard.rootRealPath,
             command: input.command,
             timeoutSeconds: input.timeout,
             prepareCommand: toPrepareCommand(sandbox),
+            onOutputLine,
           }).pipe(Effect.mapError(mapToolError("bash")));
         }),
         { mutated: true },
